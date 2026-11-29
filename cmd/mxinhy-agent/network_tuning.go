@@ -121,16 +121,20 @@ func applyUDPBufferWith(mb int, sysctlPath string, run func(string) (string, err
 }
 
 func (a *agent) updateUDPBuffer(nextMB int) error {
+	return a.updateUDPBufferWith(nextMB, a.applyUDPBuffer)
+}
+
+func (a *agent) updateUDPBufferWith(nextMB int, apply func(int) error) error {
 	target := normalizeAgentUDPBufferMB(nextMB)
 	a.networkMu.Lock()
 	defer a.networkMu.Unlock()
 	if normalizeAgentUDPBufferMB(a.cfg.UDPBufferMB) == target {
 		return nil
 	}
-	if err := persistAgentConfigField(a.cfg.AgentConfigPath, "udp_buffer_mb", target); err != nil {
+	if err := apply(target); err != nil {
 		return err
 	}
-	if err := a.applyUDPBuffer(target); err != nil {
+	if err := persistAgentConfigField(a.cfg.AgentConfigPath, "udp_buffer_mb", target); err != nil {
 		return err
 	}
 	a.cfg.UDPBufferMB = target
@@ -160,14 +164,14 @@ func buildPortHopApplyScript(cfg portHopConfig) string {
 		return cleanup
 	}
 	nftBlock := fmt.Sprintf(
-		"nft -f - <<'EOF'\ntable inet mxinhy_hop {\n  chain prerouting {\n    type nat hook prerouting priority dstnat; policy accept;\n    udp dport %d-%d redirect to :%d\n  }\n}\nEOF",
+		"printf 'table inet mxinhy_hop {\\n  chain prerouting {\\n    type nat hook prerouting priority dstnat; policy accept;\\n    udp dport %d-%d redirect to :%d\\n  }\\n}\\n' | nft -f -",
 		start, end, normalized.ListenPort,
 	)
 	iptBlock := fmt.Sprintf(
 		"applied=0; for tool in iptables ip6tables; do if command -v $tool >/dev/null 2>&1; then if $tool -t nat -N MXINHY_HOP 2>/dev/null && $tool -t nat -A MXINHY_HOP -p udp --dport %d:%d -j REDIRECT --to-ports %d && $tool -t nat -A PREROUTING -j MXINHY_HOP; then applied=1; fi; fi; done; [ \"$applied\" -eq 1 ]",
 		start, end, normalized.ListenPort,
 	)
-	return fmt.Sprintf("set -e; %s; if command -v nft >/dev/null 2>&1; then %s; else %s; fi", cleanup, nftBlock, iptBlock)
+	return fmt.Sprintf("set -e; %s; if command -v nft >/dev/null 2>&1 && %s; then :; else %s; fi", cleanup, nftBlock, iptBlock)
 }
 
 func (a *agent) applyPortHop(cfg portHopConfig) error {
@@ -184,16 +188,20 @@ func applyPortHopWith(cfg portHopConfig, run func(string) (string, error)) error
 }
 
 func (a *agent) updatePortHop(next portHopConfig) error {
+	return a.updatePortHopWith(next, a.applyPortHop)
+}
+
+func (a *agent) updatePortHopWith(next portHopConfig, apply func(portHopConfig) error) error {
 	target := normalizeAgentPortHop(next)
 	a.networkMu.Lock()
 	defer a.networkMu.Unlock()
 	if normalizeAgentPortHop(a.cfg.PortHop) == target {
 		return nil
 	}
-	if err := persistAgentConfigField(a.cfg.AgentConfigPath, "port_hop", target); err != nil {
+	if err := apply(target); err != nil {
 		return err
 	}
-	if err := a.applyPortHop(target); err != nil {
+	if err := persistAgentConfigField(a.cfg.AgentConfigPath, "port_hop", target); err != nil {
 		return err
 	}
 	a.cfg.PortHop = target

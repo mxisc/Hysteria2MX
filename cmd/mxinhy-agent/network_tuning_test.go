@@ -3,7 +3,9 @@ package main
 import (
 	"encoding/json"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 )
@@ -62,6 +64,14 @@ func TestBuildPortHopScripts(t *testing.T) {
 	if strings.Contains(invalid, "rm -rf") || strings.Contains(invalid, "redirect to :443") {
 		t.Fatalf("invalid range was not rejected safely: %s", invalid)
 	}
+
+	if runtime.GOOS == "linux" {
+		for _, script := range []string{disabled, enabled} {
+			if out, err := exec.Command("sh", "-n", "-c", script).CombinedOutput(); err != nil {
+				t.Fatalf("sh -n failed: %v\noutput: %s\nscript: %s", err, string(out), script)
+			}
+		}
+	}
 }
 
 func TestUpdatePortHopAndUDPBufferPersist(t *testing.T) {
@@ -71,11 +81,36 @@ func TestUpdatePortHopAndUDPBufferPersist(t *testing.T) {
 	}
 	a := &agent{cfg: config{AgentConfigPath: cfgPath}}
 
-	if err := a.updateUDPBuffer(32); err != nil {
+	var udpApplied []int
+	fakeApplyUDP := func(mb int) error {
+		udpApplied = append(udpApplied, mb)
+		return nil
+	}
+	var hopApplied []portHopConfig
+	fakeApplyHop := func(cfg portHopConfig) error {
+		hopApplied = append(hopApplied, cfg)
+		return nil
+	}
+
+	if err := a.updateUDPBufferWith(32, fakeApplyUDP); err != nil {
 		t.Fatal(err)
 	}
-	if err := a.updatePortHop(portHopConfig{Enabled: true, PortRange: "20000-40000", ListenPort: 443}); err != nil {
+	if err := a.updateUDPBufferWith(32, fakeApplyUDP); err != nil {
 		t.Fatal(err)
+	}
+	if len(udpApplied) != 1 || udpApplied[0] != 32 {
+		t.Fatalf("unexpected udpApplied=%v", udpApplied)
+	}
+
+	wantHop := portHopConfig{Enabled: true, PortRange: "20000-40000", ListenPort: 443}
+	if err := a.updatePortHopWith(wantHop, fakeApplyHop); err != nil {
+		t.Fatal(err)
+	}
+	if err := a.updatePortHopWith(wantHop, fakeApplyHop); err != nil {
+		t.Fatal(err)
+	}
+	if len(hopApplied) != 1 || hopApplied[0] != wantHop {
+		t.Fatalf("unexpected hopApplied=%v", hopApplied)
 	}
 
 	data, err := os.ReadFile(cfgPath)
