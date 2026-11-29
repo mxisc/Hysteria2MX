@@ -20,7 +20,7 @@ const (
 	agentStatusOnline   = "online"
 	agentStatusOffline  = "offline"
 	agentStatusError    = "error"
-	currentAgentVersion = "0.1.9"
+	currentAgentVersion = "0.1.10"
 
 	taskStatusPending = "pending"
 	taskStatusRunning = "running"
@@ -186,6 +186,9 @@ func (s *agentService) buildBootstrapConfig(ctx context.Context, node nodeRecord
 	}
 	return map[string]any{
 		"cpu_protection":             protection,
+		"watchdog_interval_seconds":  normalizeWatchdogIntervalSeconds(node.WatchdogIntervalSeconds),
+		"udp_buffer_mb":              normalizeUDPBufferMB(node.UDPBufferMB),
+		"port_hop":                   buildNodePortHopSyncConfig(node),
 		"agent_id":                   record["agent_id"],
 		"agent_secret":               record["shared_secret"],
 		"report_interval_seconds":    record["report_interval_seconds"],

@@ -27,7 +27,7 @@ import (
 	"time"
 )
 
-const agentVersion = "0.1.9"
+const agentVersion = "0.1.10"
 const logDir = "/var/log/mxinhy-agent"
 const agentLogPath = logDir + "/agent.log"
 const hysteriaLogPath = logDir + "/hysteria.log"
@@ -41,6 +41,8 @@ var errNodeDeleted = errors.New("node deleted by panel")
 
 type config struct {
 	WatchdogIntervalSeconds int                 `json:"watchdog_interval_seconds"`
+	UDPBufferMB             int                 `json:"udp_buffer_mb"`
+	PortHop                 portHopConfig       `json:"port_hop"`
 	CPUProtection           cpuProtectionConfig `json:"cpu_protection"`
 	NodeID                  int                 `json:"node_id"`
 	AgentID                 string              `json:"agent_id"`
@@ -101,10 +103,13 @@ type heartbeatPayload struct {
 }
 
 type heartbeatResponse struct {
-	CPUProtection   *cpuProtectionConfig `json:"cpu_protection,omitempty"`
-	Ok              bool                 `json:"ok"`
-	PanelAPIBaseURL string               `json:"panel_api_base_url,omitempty"`
-	Upgrade         *agentUpgradeInfo    `json:"upgrade"`
+	CPUProtection           *cpuProtectionConfig `json:"cpu_protection,omitempty"`
+	WatchdogIntervalSeconds *int                 `json:"watchdog_interval_seconds,omitempty"`
+	UDPBufferMB             *int                 `json:"udp_buffer_mb,omitempty"`
+	PortHop                 *portHopConfig       `json:"port_hop,omitempty"`
+	Ok                      bool                 `json:"ok"`
+	PanelAPIBaseURL         string               `json:"panel_api_base_url,omitempty"`
+	Upgrade                 *agentUpgradeInfo    `json:"upgrade"`
 }
 
 type agentUpgradeInfo struct {
@@ -155,9 +160,12 @@ type taskCompletePayload struct {
 }
 
 type agent struct {
-	diagnostics    diagnosticState
-	serviceMu      sync.Mutex
-	monitorMu      sync.RWMutex
+	diagnostics      diagnosticState
+	serviceMu        sync.Mutex
+	watchdogMu       sync.Mutex
+	networkMu        sync.Mutex
+	watchdogNotifyCh chan struct{}
+	monitorMu        sync.RWMutex
 	latestMetrics  *nodemonitor.Metrics
 	cpuGuardCancel context.CancelFunc
 	cpuGuardDone   chan struct{}
@@ -226,6 +234,12 @@ func main() {
 	}
 	if err := a.startCPUProtection(); err != nil {
 		fatal(err)
+	}
+	if err := a.applyUDPBuffer(a.cfg.UDPBufferMB); err != nil {
+		writeLog("warn", "initial UDP buffer apply skipped: %v", err)
+	}
+	if err := a.applyPortHop(a.cfg.PortHop); err != nil {
+		writeLog("warn", "initial port hopping apply skipped: %v", err)
 	}
 	if err := a.run(); err != nil {
 		fatal(err)
@@ -450,7 +464,9 @@ func (a *agent) scheduleSelfUninstall(reason string) {
 	writeLog("warn", "self uninstall scheduled: %s", reason)
 
 	command := fmt.Sprintf(
-		`mkdir -p /var/log/mxinhy-agent; (sleep 1; systemctl stop %s 2>/dev/null || true; systemctl disable %s 2>/dev/null || true; rm -f %s; rm -rf %s; rm -f %s; systemctl daemon-reload 2>/dev/null || true; systemctl stop %s 2>/dev/null || true; systemctl disable %s 2>/dev/null || true; rm -f %s; rm -rf %s; rm -f %s; rm -f %s; systemctl daemon-reload 2>/dev/null || true) >/var/log/mxinhy-agent/self-uninstall.log 2>&1 &`,
+		`mkdir -p /var/log/mxinhy-agent; (sleep 1; %s; rm -f %s; systemctl stop %s 2>/dev/null || true; systemctl disable %s 2>/dev/null || true; rm -f %s; rm -rf %s; rm -f %s; systemctl daemon-reload 2>/dev/null || true; systemctl stop %s 2>/dev/null || true; systemctl disable %s 2>/dev/null || true; rm -f %s; rm -rf %s; rm -f %s; rm -f %s; systemctl daemon-reload 2>/dev/null || true) >/var/log/mxinhy-agent/self-uninstall.log 2>&1 &`,
+		buildPortHopCleanupScript(),
+		shellQuote(udpBufferSysctlPath),
 		shellQuote(a.cfg.ServiceName),
 		shellQuote(a.cfg.ServiceName),
 		shellQuote(a.cfg.ConfigPath),
@@ -559,6 +575,21 @@ func (a *agent) sendHeartbeat() error {
 	}
 	if response.Upgrade != nil && strings.TrimSpace(response.Upgrade.DownloadURL) != "" {
 		a.scheduleSelfUpgrade(*response.Upgrade)
+	}
+	if response.WatchdogIntervalSeconds != nil {
+		if err := a.updateWatchdogInterval(*response.WatchdogIntervalSeconds); err != nil {
+			writeLog("warn", "watchdog interval synchronization skipped: %v", err)
+		}
+	}
+	if response.UDPBufferMB != nil {
+		if err := a.updateUDPBuffer(*response.UDPBufferMB); err != nil {
+			writeLog("warn", "UDP buffer synchronization skipped: %v", err)
+		}
+	}
+	if response.PortHop != nil {
+		if err := a.updatePortHop(*response.PortHop); err != nil {
+			writeLog("warn", "port hopping synchronization skipped: %v", err)
+		}
 	}
 	if response.CPUProtection != nil {
 		return a.updateCPUProtection(*response.CPUProtection)

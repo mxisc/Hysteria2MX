@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import NodeMonitor from './components/NodeMonitor.vue'
 import NodeLossCompensation from './components/NodeLossCompensation.vue'
+import NodePortHopSettings from './components/NodePortHopSettings.vue'
 import NodeRadioGroup from './components/NodeRadioGroup.vue'
 import ToggleSwitch from './components/ToggleSwitch.vue'
 import NodeObfsSettings from './components/NodeObfsSettings.vue'
@@ -191,6 +192,9 @@ function createEmptyNodeForm(): HysteriaNodePayload {
     service_name: 'hysteria-server',
     config_path: '/etc/hysteria/config.yaml',
     listen_port: 443,
+    port_hop_enabled: false,
+    port_hop_range: '20000-40000',
+    port_hop_interval_seconds: 30,
     traffic_stats_listen: '127.0.0.1:9999',
     traffic_stats_secret: '',
     tls_mode: 'self_signed',
@@ -204,10 +208,12 @@ function createEmptyNodeForm(): HysteriaNodePayload {
     disable_loss_compensation: false,
     bandwidth_up_mbps: 200,
     bandwidth_down_mbps: 200,
+    udp_buffer_mb: 16,
     manage_mode: 'agent',
     agent_enabled: true,
     agent_report_interval_seconds: 2,
     agent_task_poll_interval_seconds: 1,
+    watchdog_interval_seconds: 30,
     agent_install_path: '/usr/local/bin/mxinhy-agent',
     agent_config_path: '/etc/mxinhy-agent.json',
     agent_service_name: 'mxinhy-agent',
@@ -233,6 +239,9 @@ function mapNodeToForm(node: HysteriaNodeConfig): HysteriaNodePayload {
     service_name: node.service_name,
     config_path: node.config_path,
     listen_port: Number(node.listen_port),
+    port_hop_enabled: Boolean(node.port_hop_enabled),
+    port_hop_range: node.port_hop_range || '20000-40000',
+    port_hop_interval_seconds: Number(node.port_hop_interval_seconds || 30),
     traffic_stats_listen: node.traffic_stats_listen || '127.0.0.1:9999',
     traffic_stats_secret: node.traffic_stats_secret ?? '',
     tls_mode: node.tls_mode,
@@ -246,10 +255,12 @@ function mapNodeToForm(node: HysteriaNodeConfig): HysteriaNodePayload {
     disable_loss_compensation: Boolean(node.disable_loss_compensation),
     bandwidth_up_mbps: Number(node.bandwidth_up_mbps),
     bandwidth_down_mbps: Number(node.bandwidth_down_mbps),
+    udp_buffer_mb: Number(node.udp_buffer_mb ?? 0),
     manage_mode: node.manage_mode,
     agent_enabled: Boolean(node.agent_enabled),
     agent_report_interval_seconds: Number(node.agent_report_interval_seconds),
     agent_task_poll_interval_seconds: Number(node.agent_task_poll_interval_seconds),
+    watchdog_interval_seconds: Number(node.watchdog_interval_seconds || 30),
     agent_install_path: node.agent_install_path,
     agent_config_path: node.agent_config_path,
     agent_service_name: node.agent_service_name,
@@ -3717,6 +3728,11 @@ async function handleSendTestNotification() {
         <div class="node-feature-switches">
           <NodeObfsSettings v-model:enabled="nodeForm.obfs_enabled" v-model:password="nodeForm.obfs_password" :saved="nodeSecretSaved('obfs_password')" @reveal="revealNodeObfs" />
           <NodeLossCompensation v-model="nodeForm.disable_loss_compensation" />
+          <NodePortHopSettings
+            v-model:enabled="nodeForm.port_hop_enabled"
+            v-model:port-range="nodeForm.port_hop_range"
+            v-model:interval-seconds="nodeForm.port_hop_interval_seconds"
+          />
         </div>
 
         <div class="advanced-toggle-wrap">
@@ -3808,6 +3824,22 @@ async function handleSendTestNotification() {
                 <span>拉任务频率秒</span>
                 <input v-model.number="nodeForm.agent_task_poll_interval_seconds" type="number" min="1" />
               </label>
+              <label class="form-field">
+                <span>进程守护轮询秒</span>
+                <input v-model.number="nodeForm.watchdog_interval_seconds" type="number" min="5" max="3600" />
+              </label>
+            </template>
+            <label class="form-field">
+              <span>UDP 缓冲区</span>
+              <select v-model.number="nodeForm.udp_buffer_mb">
+                <option :value="0">系统默认</option>
+                <option :value="8">8 MB（≤256MB 内存）</option>
+                <option :value="16">16 MB（512MB+ 内存）</option>
+                <option :value="32">32 MB（≥2GB 内存）</option>
+                <option :value="64">64 MB（≥4GB 内存）</option>
+              </select>
+            </label>
+            <template v-if="nodeForm.manage_mode === 'agent'">
               <label class="form-field wide-field">
                 <span>Agent 二进制路径</span>
                 <input v-model="nodeForm.agent_install_path" type="text" placeholder="/usr/local/bin/mxinhy-agent" />
@@ -4026,7 +4058,7 @@ async function handleSendTestNotification() {
 </template>
 
 <style scoped>
-.node-feature-switches{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px;margin:18px 0}.node-feature-switches :deep(.obfs-settings-head){gap:10px}.node-feature-switches :deep(.obfs-settings-icon){width:34px;height:34px}.node-feature-switches :deep(.obfs-settings-copy){min-width:0}@media(max-width:480px){.node-feature-switches{gap:8px}.node-feature-switches :deep(.obfs-settings){padding:12px 10px}.node-feature-switches :deep(.obfs-settings-icon){display:none}.node-feature-switches :deep(.obfs-settings-copy strong){font-size:12px}}
+.node-feature-switches{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));align-items:start;gap:12px;margin:18px 0}.node-feature-switches :deep(.obfs-settings){padding:12px 14px}.node-feature-switches :deep(.obfs-settings-head){gap:10px}.node-feature-switches :deep(.obfs-settings-icon){width:34px;height:34px}.node-feature-switches :deep(.obfs-settings-copy){min-width:0}.node-feature-switches :deep(.obfs-password-row){margin:12px 0 0}@media(max-width:720px){.node-feature-switches{grid-template-columns:1fr}}@media(max-width:480px){.node-feature-switches{gap:8px}.node-feature-switches :deep(.obfs-settings){padding:12px 10px}.node-feature-switches :deep(.obfs-settings-icon){display:none}.node-feature-switches :deep(.obfs-settings-copy strong){font-size:12px}}
 .node-editor{width:min(860px,100%);background:#101a2b}.node-editor .form-field input,.node-editor .form-field select{height:44px;border-radius:11px}.node-agent-switch{height:44px;display:flex;align-items:center;justify-content:space-between;padding:0 14px;border:1px solid var(--panel-border);border-radius:11px;background:var(--panel-bg-soft)}.node-agent-switch strong{font-size:13px;font-weight:500}.node-editor .modal-form-grid{gap:18px 22px}.node-editor .advanced-toggle-button{border-radius:11px}.node-editor .node-feature-switches{margin:20px 0}
 
 .node-editor .form-field>span{font-size:12px;font-weight:500;color:var(--text-muted)}.node-editor .form-field input:not([type=radio]),.node-editor .form-field select{height:44px;box-sizing:border-box;padding:0 14px;border:1px solid var(--panel-border);border-radius:11px;background:var(--panel-bg-soft);color:var(--text-main);font-size:13px;transition:border-color .15s,box-shadow .15s}.node-editor .form-field input::placeholder{color:var(--text-muted);opacity:.65}.node-editor .form-field input:focus{outline:none;border-color:var(--accent);box-shadow:0 0 0 3px var(--accent-soft)}.node-editor .password-control{border:0;background:transparent}.node-editor .password-control .password-input{padding-right:44px}.node-editor .password-toggle{right:10px}.node-editor .node-feature-switches :deep(.obfs-settings){border-radius:11px;background:var(--panel-bg-soft)}.node-editor .node-feature-switches :deep(.obfs-settings-icon){border-radius:9px}.node-agent-switch{background:var(--panel-bg-soft)}

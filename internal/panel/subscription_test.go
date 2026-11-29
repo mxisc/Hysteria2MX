@@ -124,3 +124,75 @@ func TestRenderClashSubscriptionEntriesIncludesEveryNode(t *testing.T) {
 		t.Fatalf("Clash subscription should contain 2 hysteria2 proxies:\n%s", content)
 	}
 }
+
+func TestRenderSubscriptionsOmitBandwidthWithoutUserLimit(t *testing.T) {
+	entries := []subscriptionEntry{
+		{
+			Node: nodeRecord{
+				ID:                1,
+				Name:              "node-a",
+				Host:              "node-a.example.com",
+				ListenPort:        443,
+				TLSMode:           "acme",
+				Domain:            "node-a.example.com",
+				ObfsPassword:      "obfs-a",
+				MasqueradeURL:     "https://www.cloudflare.com",
+				BandwidthUpMbps:   100,
+				BandwidthDownMbps: 200,
+			},
+			User: userRecord{
+				Username:       "alice",
+				AuthPassword:   "secret-pass",
+				Status:         "active",
+				SpeedLimitMbps: 0,
+			},
+		},
+	}
+
+	clash := renderClashSubscriptionEntries(entries)
+	if strings.Contains(clash, "up:") || strings.Contains(clash, "down:") {
+		t.Fatalf("Clash subscription should omit bandwidth when SpeedLimitMbps is 0:\n%s", clash)
+	}
+
+	uri := renderURISubscriptionEntries(entries)
+	if strings.Contains(uri, "upmbps=") || strings.Contains(uri, "downmbps=") {
+		t.Fatalf("URI subscription should omit bandwidth when SpeedLimitMbps is 0:\n%s", uri)
+	}
+}
+
+func TestRenderSubscriptionsIncludePortHoppingWhenEnabled(t *testing.T) {
+	entries := []subscriptionEntry{
+		{
+			Node: nodeRecord{
+				ID:                     1,
+				Name:                   "node-hop",
+				Host:                   "hop.example.com",
+				ListenPort:             443,
+				PortHopEnabled:         true,
+				PortHopRange:           "20000-40000",
+				PortHopIntervalSeconds: 45,
+				TLSMode:                "acme",
+				Domain:                 "hop.example.com",
+				ObfsPassword:           "obfs-hop",
+				MasqueradeURL:          "https://www.cloudflare.com",
+			},
+			User: userRecord{
+				Username:     "alice",
+				AuthPassword: "secret-pass",
+				Status:       "active",
+			},
+		},
+	}
+
+	clash := renderClashSubscriptionEntries(entries)
+	for _, want := range []string{"port: 443", "ports: \"20000-40000\"", "hop-interval: 45"} {
+		if !strings.Contains(clash, want) {
+			t.Fatalf("Clash subscription missing %q:\n%s", want, clash)
+		}
+	}
+
+	uri := renderURISubscriptionEntries(entries)
+	if !strings.Contains(uri, "mport=20000-40000") {
+		t.Fatalf("URI subscription missing mport parameter:\n%s", uri)
+	}
+}

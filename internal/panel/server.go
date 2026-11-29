@@ -487,6 +487,13 @@ func (a *App) handleAgentHeartbeat(writer http.ResponseWriter, request *http.Req
 		} else if protectionErr != nil && a.logger != nil {
 			a.logger.Errorf("CPU protection settings could not be loaded")
 		}
+		if node, nodeErr := a.hysteria.getStoredNode(request.Context(), int64Value(record["node_id"])); nodeErr == nil && node != nil && !node.DeletedAt.Valid {
+			result["watchdog_interval_seconds"] = normalizeWatchdogIntervalSeconds(node.WatchdogIntervalSeconds)
+			result["udp_buffer_mb"] = normalizeUDPBufferMB(node.UDPBufferMB)
+			result["port_hop"] = buildNodePortHopSyncConfig(*node)
+		} else if nodeErr != nil && a.logger != nil {
+			a.logger.Errorf("node network settings could not be loaded for heartbeat")
+		}
 		if quotaErr := a.hysteria.enforceRealtimeTrafficQuota(request.Context(), int64Value(payload["node_id"]), mapValue(payload["user_traffic"])); quotaErr != nil && a.logger != nil {
 			a.logger.Errorf("agent heartbeat quota enforcement failed: %v", quotaErr)
 		}

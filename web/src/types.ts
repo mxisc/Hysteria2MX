@@ -121,6 +121,9 @@ export interface HysteriaNodeConfig {
   service_name: string
   config_path: string
   listen_port: number
+  port_hop_enabled?: boolean
+  port_hop_range?: string
+  port_hop_interval_seconds?: number
   traffic_stats_listen: string
   traffic_stats_secret: string
   tls_mode: TlsMode
@@ -133,10 +136,12 @@ export interface HysteriaNodeConfig {
   disable_loss_compensation: boolean
   bandwidth_up_mbps: number
   bandwidth_down_mbps: number
+  udp_buffer_mb?: number
   manage_mode: NodeManageMode
   agent_enabled: boolean
   agent_report_interval_seconds: number
   agent_task_poll_interval_seconds: number
+  watchdog_interval_seconds?: number
   agent_install_path: string
   agent_config_path: string
   agent_service_name: string
@@ -168,6 +173,9 @@ export interface HysteriaNodePayload {
   service_name: string
   config_path: string
   listen_port: number
+  port_hop_enabled: boolean
+  port_hop_range: string
+  port_hop_interval_seconds: number
   traffic_stats_listen: string
   traffic_stats_secret: string
   tls_mode: TlsMode
@@ -180,10 +188,12 @@ export interface HysteriaNodePayload {
   disable_loss_compensation: boolean
   bandwidth_up_mbps: number
   bandwidth_down_mbps: number
+  udp_buffer_mb: number
   manage_mode: NodeManageMode
   agent_enabled: boolean
   agent_report_interval_seconds: number
   agent_task_poll_interval_seconds: number
+  watchdog_interval_seconds: number
   agent_install_path: string
   agent_config_path: string
   agent_service_name: string

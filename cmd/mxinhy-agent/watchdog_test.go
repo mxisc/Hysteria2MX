@@ -1,9 +1,13 @@
 package main
 
 import (
+	"context"
+	"encoding/json"
 	"errors"
+	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -62,4 +66,91 @@ func TestWatchdogIntervalBounds(t *testing.T) {
 	if watchdogInterval(60) != time.Minute {
 		t.Fatal("custom interval ignored")
 	}
+}
+
+func TestUpdateWatchdogIntervalPersistsAndSignals(t *testing.T) {
+	cfgPath := filepath.Join(t.TempDir(), "agent.json")
+	initial := `{"node_id":1,"service_name":"hysteria-server","custom_field":"keep"}`
+	if err := os.WriteFile(cfgPath, []byte(initial), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	a := &agent{cfg: config{AgentConfigPath: cfgPath, ServiceName: "hysteria-server"}}
+	ch := a.watchdogSignalChan()
+
+	// Unchanged default (30s) should not emit a signal.
+	if err := a.updateWatchdogInterval(30); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-ch:
+		t.Fatal("unexpected signal when interval did not change")
+	default:
+	}
+
+	if err := a.updateWatchdogInterval(10); err != nil {
+		t.Fatal(err)
+	}
+	if a.getWatchdogInterval() != 10*time.Second {
+		t.Fatalf("got %v want 10s", a.getWatchdogInterval())
+	}
+	select {
+	case <-ch:
+	default:
+		t.Fatal("expected hot-reload signal after interval change")
+	}
+
+	data, err := os.ReadFile(cfgPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var saved map[string]any
+	if err := json.Unmarshal(data, &saved); err != nil {
+		t.Fatal(err)
+	}
+	if saved["custom_field"] != "keep" {
+		t.Fatalf("unknown field was not preserved: %v", saved)
+	}
+	if int(saved["watchdog_interval_seconds"].(float64)) != 10 {
+		t.Fatalf("persisted watchdog_interval_seconds=%v want 10", saved["watchdog_interval_seconds"])
+	}
+}
+
+func TestRunServiceWatchdogImmediateAndHotReload(t *testing.T) {
+	cfgPath := filepath.Join(t.TempDir(), "agent.json")
+	if err := os.WriteFile(cfgPath, []byte(`{"node_id":1}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	a := &agent{cfg: config{AgentConfigPath: cfgPath, WatchdogIntervalSeconds: 60}}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	var checks atomic.Int32
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		a.runServiceWatchdogWith(ctx, func() {
+			checks.Add(1)
+		})
+	}()
+
+	deadline := time.Now().Add(time.Second)
+	for checks.Load() < 1 && time.Now().Before(deadline) {
+		time.Sleep(10 * time.Millisecond)
+	}
+	if checks.Load() < 1 {
+		t.Fatal("watchdog did not run an initial check immediately")
+	}
+
+	if err := a.updateWatchdogInterval(12); err != nil {
+		t.Fatal(err)
+	}
+	deadline = time.Now().Add(time.Second)
+	for checks.Load() < 2 && time.Now().Before(deadline) {
+		time.Sleep(10 * time.Millisecond)
+	}
+	if checks.Load() < 2 {
+		t.Fatal("watchdog did not re-check after hot-reload")
+	}
+	cancel()
+	<-done
 }

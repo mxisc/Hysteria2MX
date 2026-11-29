@@ -42,6 +42,9 @@ type nodeRecord struct {
 	ServiceName                  string
 	ConfigPath                   string
 	ListenPort                   int
+	PortHopEnabled               bool
+	PortHopRange                 string
+	PortHopIntervalSeconds       int
 	TrafficStatsListen           string
 	TrafficStatsSecret           string
 	TLSMode                      string
@@ -55,10 +58,12 @@ type nodeRecord struct {
 	DisableLossCompensation      bool
 	BandwidthUpMbps              int
 	BandwidthDownMbps            int
+	UDPBufferMB                  int
 	ManageMode                   string
 	AgentEnabled                 bool
 	AgentReportIntervalSeconds   int
 	AgentTaskPollIntervalSeconds int
+	WatchdogIntervalSeconds      int
 	AgentInstallPath             string
 	AgentConfigPath              string
 	AgentServiceName             string
@@ -166,9 +171,10 @@ func (s *hysteriaService) listNodesPageForUser(ctx context.Context, user *authUs
 
 	rows, err := s.db.QueryContext(ctx, `
 		SELECT id, current_node, deploy_mode, name, host, ssh_port, ssh_username, ssh_auth_type, ssh_password, ssh_private_key_path,
-		       sudo_password, install_script, service_name, config_path, listen_port, traffic_stats_listen, traffic_stats_secret,
+		       sudo_password, install_script, service_name, config_path, listen_port, port_hop_enabled, port_hop_range, port_hop_interval_seconds,
+		       traffic_stats_listen, traffic_stats_secret,
 		       tls_mode, tls_cert_path, tls_key_path, domain, acme_email, obfs_password, obfs_enabled, disable_loss_compensation, masquerade_url, bandwidth_up_mbps,
-		       bandwidth_down_mbps, manage_mode, agent_enabled, agent_report_interval_seconds, agent_task_poll_interval_seconds,
+		       bandwidth_down_mbps, udp_buffer_mb, manage_mode, agent_enabled, agent_report_interval_seconds, agent_task_poll_interval_seconds, watchdog_interval_seconds,
 		       agent_install_path, agent_config_path, agent_service_name, deleted_at, created_at, updated_at
 		FROM server_nodes
 		WHERE deleted_at IS NULL
@@ -245,18 +251,19 @@ func (s *hysteriaService) saveNode(ctx context.Context, payload map[string]any, 
 		_, err = s.db.ExecContext(ctx, `
 			UPDATE server_nodes SET
 				deploy_mode=?, name=?, host=?, ssh_port=?, ssh_username=?, ssh_auth_type=?, ssh_password=?, ssh_private_key_path=?, sudo_password=?,
-				install_script=?, service_name=?, config_path=?, listen_port=?, traffic_stats_listen=?, traffic_stats_secret=?, tls_mode=?,
+				install_script=?, service_name=?, config_path=?, listen_port=?, port_hop_enabled=?, port_hop_range=?, port_hop_interval_seconds=?,
+				traffic_stats_listen=?, traffic_stats_secret=?, tls_mode=?,
 				tls_cert_path=?, tls_key_path=?, domain=?, acme_email=?, obfs_password=?, obfs_enabled=?, disable_loss_compensation=?, masquerade_url=?, bandwidth_up_mbps=?,
-				bandwidth_down_mbps=?, manage_mode=?, agent_enabled=?, agent_report_interval_seconds=?, agent_task_poll_interval_seconds=?,
+				bandwidth_down_mbps=?, udp_buffer_mb=?, manage_mode=?, agent_enabled=?, agent_report_interval_seconds=?, agent_task_poll_interval_seconds=?, watchdog_interval_seconds=?,
 				agent_install_path=?, agent_config_path=?, agent_service_name=?
 			WHERE id=?`,
 			encrypted["deploy_mode"], encrypted["name"], encrypted["host"], encrypted["ssh_port"], encrypted["ssh_username"], encrypted["ssh_auth_type"],
 			encrypted["ssh_password"], encrypted["ssh_private_key_path"], encrypted["sudo_password"], encrypted["install_script"],
-			encrypted["service_name"], encrypted["config_path"], encrypted["listen_port"], encrypted["traffic_stats_listen"],
-			encrypted["traffic_stats_secret"], encrypted["tls_mode"], encrypted["tls_cert_path"], encrypted["tls_key_path"],
+			encrypted["service_name"], encrypted["config_path"], encrypted["listen_port"], encrypted["port_hop_enabled"], encrypted["port_hop_range"], encrypted["port_hop_interval_seconds"],
+			encrypted["traffic_stats_listen"], encrypted["traffic_stats_secret"], encrypted["tls_mode"], encrypted["tls_cert_path"], encrypted["tls_key_path"],
 			encrypted["domain"], encrypted["acme_email"], encrypted["obfs_password"], encrypted["obfs_enabled"], encrypted["disable_loss_compensation"], encrypted["masquerade_url"],
-			encrypted["bandwidth_up_mbps"], encrypted["bandwidth_down_mbps"], encrypted["manage_mode"], encrypted["agent_enabled"],
-			encrypted["agent_report_interval_seconds"], encrypted["agent_task_poll_interval_seconds"], encrypted["agent_install_path"],
+			encrypted["bandwidth_up_mbps"], encrypted["bandwidth_down_mbps"], encrypted["udp_buffer_mb"], encrypted["manage_mode"], encrypted["agent_enabled"],
+			encrypted["agent_report_interval_seconds"], encrypted["agent_task_poll_interval_seconds"], encrypted["watchdog_interval_seconds"], encrypted["agent_install_path"],
 			encrypted["agent_config_path"], encrypted["agent_service_name"], current.ID)
 		if err != nil {
 			return nil, normalizeDBError(err, "节点保存失败")
@@ -267,17 +274,19 @@ func (s *hysteriaService) saveNode(ctx context.Context, payload map[string]any, 
 	result, err := s.db.ExecContext(ctx, `
 		INSERT INTO server_nodes (
 			deploy_mode, name, host, ssh_port, ssh_username, ssh_auth_type, ssh_password, ssh_private_key_path, sudo_password,
-			install_script, service_name, config_path, listen_port, traffic_stats_listen, traffic_stats_secret, tls_mode,
-			tls_cert_path, tls_key_path, domain, acme_email, obfs_password, obfs_enabled, disable_loss_compensation, masquerade_url, bandwidth_up_mbps, bandwidth_down_mbps,
-			manage_mode, agent_enabled, agent_report_interval_seconds, agent_task_poll_interval_seconds, agent_install_path,
+			install_script, service_name, config_path, listen_port, port_hop_enabled, port_hop_range, port_hop_interval_seconds,
+			traffic_stats_listen, traffic_stats_secret, tls_mode,
+			tls_cert_path, tls_key_path, domain, acme_email, obfs_password, obfs_enabled, disable_loss_compensation, masquerade_url, bandwidth_up_mbps, bandwidth_down_mbps, udp_buffer_mb,
+			manage_mode, agent_enabled, agent_report_interval_seconds, agent_task_poll_interval_seconds, watchdog_interval_seconds, agent_install_path,
 			agent_config_path, agent_service_name
-		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		encrypted["deploy_mode"], encrypted["name"], encrypted["host"], encrypted["ssh_port"], encrypted["ssh_username"], encrypted["ssh_auth_type"],
 		encrypted["ssh_password"], encrypted["ssh_private_key_path"], encrypted["sudo_password"], encrypted["install_script"], encrypted["service_name"],
-		encrypted["config_path"], encrypted["listen_port"], encrypted["traffic_stats_listen"], encrypted["traffic_stats_secret"], encrypted["tls_mode"],
+		encrypted["config_path"], encrypted["listen_port"], encrypted["port_hop_enabled"], encrypted["port_hop_range"], encrypted["port_hop_interval_seconds"],
+		encrypted["traffic_stats_listen"], encrypted["traffic_stats_secret"], encrypted["tls_mode"],
 		encrypted["tls_cert_path"], encrypted["tls_key_path"], encrypted["domain"], encrypted["acme_email"], encrypted["obfs_password"], encrypted["obfs_enabled"], encrypted["disable_loss_compensation"],
-		encrypted["masquerade_url"], encrypted["bandwidth_up_mbps"], encrypted["bandwidth_down_mbps"], encrypted["manage_mode"],
-		encrypted["agent_enabled"], encrypted["agent_report_interval_seconds"], encrypted["agent_task_poll_interval_seconds"],
+		encrypted["masquerade_url"], encrypted["bandwidth_up_mbps"], encrypted["bandwidth_down_mbps"], encrypted["udp_buffer_mb"], encrypted["manage_mode"],
+		encrypted["agent_enabled"], encrypted["agent_report_interval_seconds"], encrypted["agent_task_poll_interval_seconds"], encrypted["watchdog_interval_seconds"],
 		encrypted["agent_install_path"], encrypted["agent_config_path"], encrypted["agent_service_name"])
 	if err != nil {
 		return nil, normalizeDBError(err, "节点创建失败")
@@ -786,6 +795,10 @@ func renderClashSubscriptionEntries(entries []subscriptionEntry) string {
 		builder.WriteString("    type: hysteria2\n")
 		builder.WriteString("    server: " + yamlQuote(subscriptionServerHost(entry.Node)) + "\n")
 		builder.WriteString(fmt.Sprintf("    port: %d\n", entry.Node.ListenPort))
+		if hop := buildNodePortHopSyncConfig(entry.Node); hop.Enabled {
+			builder.WriteString("    ports: " + yamlQuote(hop.PortRange) + "\n")
+			builder.WriteString(fmt.Sprintf("    hop-interval: %d\n", normalizePortHopIntervalSeconds(entry.Node.PortHopIntervalSeconds)))
+		}
 		builder.WriteString("    password: " + yamlQuote(entry.User.AuthPassword) + "\n")
 		if normalizeTLSMode(entry.Node.TLSMode) == "self_signed" {
 			builder.WriteString("    skip-cert-verify: true\n")
@@ -797,7 +810,7 @@ func renderClashSubscriptionEntries(entries []subscriptionEntry) string {
 			builder.WriteString("    obfs: salamander\n")
 			builder.WriteString("    obfs-password: " + yamlQuote(entry.Node.ObfsPassword) + "\n")
 		}
-		upMbps, downMbps := subscriptionBandwidth(entry.Node, entry.User)
+		upMbps, downMbps := subscriptionBandwidth(entry.User)
 		if upMbps > 0 {
 			builder.WriteString(fmt.Sprintf("    up: %s\n", yamlQuote(fmt.Sprintf("%d Mbps", upMbps))))
 		}
@@ -1239,9 +1252,10 @@ func (s *hysteriaService) getUserMetricsForNode(ctx context.Context, nodeID int6
 func (s *hysteriaService) getStoredNode(ctx context.Context, id int64) (*nodeRecord, error) {
 	query := `
 		SELECT id, current_node, deploy_mode, name, host, ssh_port, ssh_username, ssh_auth_type, ssh_password, ssh_private_key_path,
-		       sudo_password, install_script, service_name, config_path, listen_port, traffic_stats_listen, traffic_stats_secret,
+		       sudo_password, install_script, service_name, config_path, listen_port, port_hop_enabled, port_hop_range, port_hop_interval_seconds,
+		       traffic_stats_listen, traffic_stats_secret,
 		       tls_mode, tls_cert_path, tls_key_path, domain, acme_email, obfs_password, obfs_enabled, disable_loss_compensation, masquerade_url, bandwidth_up_mbps,
-		       bandwidth_down_mbps, manage_mode, agent_enabled, agent_report_interval_seconds, agent_task_poll_interval_seconds,
+		       bandwidth_down_mbps, udp_buffer_mb, manage_mode, agent_enabled, agent_report_interval_seconds, agent_task_poll_interval_seconds, watchdog_interval_seconds,
 		       agent_install_path, agent_config_path, agent_service_name, deleted_at, created_at, updated_at
 		FROM server_nodes`
 	args := []any{}
@@ -1269,9 +1283,10 @@ func (s *hysteriaService) getStoredNode(ctx context.Context, id int64) (*nodeRec
 func (s *hysteriaService) listStoredNodes(ctx context.Context) ([]nodeRecord, error) {
 	rows, err := s.db.QueryContext(ctx, `
 		SELECT id, current_node, deploy_mode, name, host, ssh_port, ssh_username, ssh_auth_type, ssh_password, ssh_private_key_path,
-		       sudo_password, install_script, service_name, config_path, listen_port, traffic_stats_listen, traffic_stats_secret,
+		       sudo_password, install_script, service_name, config_path, listen_port, port_hop_enabled, port_hop_range, port_hop_interval_seconds,
+		       traffic_stats_listen, traffic_stats_secret,
 		       tls_mode, tls_cert_path, tls_key_path, domain, acme_email, obfs_password, obfs_enabled, disable_loss_compensation, masquerade_url, bandwidth_up_mbps,
-		       bandwidth_down_mbps, manage_mode, agent_enabled, agent_report_interval_seconds, agent_task_poll_interval_seconds,
+		       bandwidth_down_mbps, udp_buffer_mb, manage_mode, agent_enabled, agent_report_interval_seconds, agent_task_poll_interval_seconds, watchdog_interval_seconds,
 	       agent_install_path, agent_config_path, agent_service_name, deleted_at, created_at, updated_at
 		FROM server_nodes
 		WHERE deleted_at IS NULL
@@ -1546,6 +1561,9 @@ func (s *hysteriaService) decryptNode(record nodeRecord) (map[string]any, error)
 		"service_name":                     defaultString(record.ServiceName, "hysteria-server"),
 		"config_path":                      defaultString(record.ConfigPath, "/etc/hysteria/config.yaml"),
 		"listen_port":                      record.ListenPort,
+		"port_hop_enabled":                 record.PortHopEnabled,
+		"port_hop_range":                   strings.TrimSpace(record.PortHopRange),
+		"port_hop_interval_seconds":        normalizePortHopIntervalSeconds(record.PortHopIntervalSeconds),
 		"traffic_stats_listen":             defaultString(record.TrafficStatsListen, "127.0.0.1:9999"),
 		"traffic_stats_secret":             trafficSecret,
 		"tls_mode":                         normalizeTLSMode(record.TLSMode),
@@ -1559,10 +1577,12 @@ func (s *hysteriaService) decryptNode(record nodeRecord) (map[string]any, error)
 		"masquerade_url":                   defaultString(record.MasqueradeURL, "https://www.cloudflare.com"),
 		"bandwidth_up_mbps":                record.BandwidthUpMbps,
 		"bandwidth_down_mbps":              record.BandwidthDownMbps,
+		"udp_buffer_mb":                    normalizeUDPBufferMB(record.UDPBufferMB),
 		"manage_mode":                      normalizeManageMode(record.ManageMode),
 		"agent_enabled":                    record.AgentEnabled,
 		"agent_report_interval_seconds":    maxInt(record.AgentReportIntervalSeconds, 1),
 		"agent_task_poll_interval_seconds": maxInt(record.AgentTaskPollIntervalSeconds, 1),
+		"watchdog_interval_seconds":        normalizeWatchdogIntervalSeconds(record.WatchdogIntervalSeconds),
 		"agent_install_path":               defaultString(record.AgentInstallPath, "/usr/local/bin/mxinhy-agent"),
 		"agent_config_path":                defaultString(record.AgentConfigPath, "/etc/mxinhy-agent.json"),
 		"agent_service_name":               defaultString(record.AgentServiceName, "mxinhy-agent"),
@@ -1617,6 +1637,9 @@ func (s *hysteriaService) normalizeNodePayload(payload map[string]any, current *
 		"service_name":                     defaultString(toTrimmedString(payload["service_name"]), "hysteria-server"),
 		"config_path":                      defaultString(toTrimmedString(payload["config_path"]), "/etc/hysteria/config.yaml"),
 		"listen_port":                      boundedInt(payload["listen_port"], 1, 65535, maxInt(intValue(currentMap["listen_port"]), 443)),
+		"port_hop_enabled":                 toBool(payload["port_hop_enabled"], boolValue(currentMap["port_hop_enabled"], false)),
+		"port_hop_range":                   defaultString(toTrimmedString(payload["port_hop_range"]), toString(currentMap["port_hop_range"])),
+		"port_hop_interval_seconds":        boundedInt(payload["port_hop_interval_seconds"], minPortHopIntervalSeconds, maxPortHopIntervalSeconds, normalizePortHopIntervalSeconds(intValue(currentMap["port_hop_interval_seconds"]))),
 		"traffic_stats_listen":             defaultString(toTrimmedString(payload["traffic_stats_listen"]), "127.0.0.1:9999"),
 		"traffic_stats_secret":             toTrimmedString(payload["traffic_stats_secret"]),
 		"tls_mode":                         normalizeTLSMode(defaultString(toTrimmedString(payload["tls_mode"]), defaultString(toString(currentMap["tls_mode"]), "acme"))),
@@ -1630,13 +1653,38 @@ func (s *hysteriaService) normalizeNodePayload(payload map[string]any, current *
 		"disable_loss_compensation":        toBool(payload["disable_loss_compensation"], boolValue(currentMap["disable_loss_compensation"], false)),
 		"bandwidth_up_mbps":                boundedInt(payload["bandwidth_up_mbps"], 0, 100000, maxInt(intValue(currentMap["bandwidth_up_mbps"]), 200)),
 		"bandwidth_down_mbps":              boundedInt(payload["bandwidth_down_mbps"], 0, 100000, maxInt(intValue(currentMap["bandwidth_down_mbps"]), 200)),
+		"udp_buffer_mb":                    normalizeUDPBufferMB(intValue(payload["udp_buffer_mb"])),
 		"manage_mode":                      normalizeManageMode(defaultString(toTrimmedString(payload["manage_mode"]), defaultString(toString(currentMap["manage_mode"]), "agent"))),
 		"agent_enabled":                    toBool(payload["agent_enabled"], boolValue(currentMap["agent_enabled"], true)),
 		"agent_report_interval_seconds":    boundedInt(payload["agent_report_interval_seconds"], 1, 86400, maxInt(intValue(currentMap["agent_report_interval_seconds"]), 2)),
 		"agent_task_poll_interval_seconds": boundedInt(payload["agent_task_poll_interval_seconds"], 1, 86400, maxInt(intValue(currentMap["agent_task_poll_interval_seconds"]), 1)),
+		"watchdog_interval_seconds":        boundedInt(payload["watchdog_interval_seconds"], minWatchdogIntervalSeconds, maxWatchdogIntervalSeconds, normalizeWatchdogIntervalSeconds(intValue(currentMap["watchdog_interval_seconds"]))),
 		"agent_install_path":               defaultString(toTrimmedString(payload["agent_install_path"]), defaultString(toString(currentMap["agent_install_path"]), "/usr/local/bin/mxinhy-agent")),
 		"agent_config_path":                defaultString(toTrimmedString(payload["agent_config_path"]), defaultString(toString(currentMap["agent_config_path"]), "/etc/mxinhy-agent.json")),
 		"agent_service_name":               defaultString(toTrimmedString(payload["agent_service_name"]), defaultString(toString(currentMap["agent_service_name"]), "mxinhy-agent")),
+	}
+
+	if _, exists := payload["udp_buffer_mb"]; !exists && current != nil {
+		data["udp_buffer_mb"] = normalizeUDPBufferMB(intValue(currentMap["udp_buffer_mb"]))
+	}
+	if _, exists := payload["port_hop_range"]; exists {
+		data["port_hop_range"] = toTrimmedString(payload["port_hop_range"])
+	}
+	if toBool(data["port_hop_enabled"], false) {
+		normalizedRange, err := normalizePortHopRange(toString(data["port_hop_range"]), intValue(data["listen_port"]))
+		if err != nil {
+			return nil, err
+		}
+		if normalizedRange == "" {
+			return nil, errors.New("开启端口跳跃时请填写端口范围，例如 20000-40000")
+		}
+		data["port_hop_range"] = normalizedRange
+	} else if toString(data["port_hop_range"]) != "" {
+		if normalizedRange, err := normalizePortHopRange(toString(data["port_hop_range"]), intValue(data["listen_port"])); err == nil {
+			data["port_hop_range"] = normalizedRange
+		} else {
+			data["port_hop_range"] = ""
+		}
 	}
 
 	if current != nil {
@@ -2763,6 +2811,9 @@ func (s *hysteriaService) deployAgentBootstrap(ctx context.Context, node nodeRec
 	}
 	configJSON, err := json.Marshal(map[string]any{
 		"cpu_protection":             bootstrap["cpu_protection"],
+		"watchdog_interval_seconds":  bootstrap["watchdog_interval_seconds"],
+		"udp_buffer_mb":              bootstrap["udp_buffer_mb"],
+		"port_hop":                   bootstrap["port_hop"],
 		"node_id":                    node.ID,
 		"agent_id":                   bootstrap["agent_id"],
 		"agent_secret":               bootstrap["agent_secret"],
@@ -3122,6 +3173,9 @@ func buildConnectionURIForNodeUser(node nodeRecord, user userRecord) string {
 		params.Set("upmbps", fmt.Sprintf("%d", user.SpeedLimitMbps))
 		params.Set("downmbps", fmt.Sprintf("%d", user.SpeedLimitMbps))
 	}
+	if hop := buildNodePortHopSyncConfig(node); hop.Enabled {
+		params.Set("mport", hop.PortRange)
+	}
 
 	query := params.Encode()
 	if query != "" {
@@ -3143,11 +3197,11 @@ func subscriptionServerHost(node nodeRecord) string {
 	return strings.Trim(subscriptionURIHost(node), "[]")
 }
 
-func subscriptionBandwidth(node nodeRecord, user userRecord) (int, int) {
+func subscriptionBandwidth(user userRecord) (int, int) {
 	if user.SpeedLimitMbps > 0 {
 		return user.SpeedLimitMbps, user.SpeedLimitMbps
 	}
-	return node.BandwidthUpMbps, node.BandwidthDownMbps
+	return 0, 0
 }
 
 func yamlQuote(value string) string {
@@ -3166,18 +3220,20 @@ func isUserSubscribable(user userRecord) bool {
 
 func scanNodeRecord(scanner interface{ Scan(...any) error }) (nodeRecord, error) {
 	var record nodeRecord
-	var agentEnabled, obfsEnabled int
+	var agentEnabled, obfsEnabled, portHopEnabled int
 	err := scanner.Scan(
 		&record.ID, &record.CurrentNode, &record.DeployMode, &record.Name, &record.Host, &record.SSHPort, &record.SSHUsername, &record.SSHAuthType,
 		&record.SSHPassword, &record.SSHPrivateKeyPath, &record.SudoPassword, &record.InstallScript, &record.ServiceName,
-		&record.ConfigPath, &record.ListenPort, &record.TrafficStatsListen, &record.TrafficStatsSecret, &record.TLSMode,
+		&record.ConfigPath, &record.ListenPort, &portHopEnabled, &record.PortHopRange, &record.PortHopIntervalSeconds,
+		&record.TrafficStatsListen, &record.TrafficStatsSecret, &record.TLSMode,
 		&record.TLSCertPath, &record.TLSKeyPath, &record.Domain, &record.ACMEEmail, &record.ObfsPassword, &obfsEnabled, &record.DisableLossCompensation, &record.MasqueradeURL,
-		&record.BandwidthUpMbps, &record.BandwidthDownMbps, &record.ManageMode, &agentEnabled, &record.AgentReportIntervalSeconds,
-		&record.AgentTaskPollIntervalSeconds, &record.AgentInstallPath, &record.AgentConfigPath, &record.AgentServiceName,
+		&record.BandwidthUpMbps, &record.BandwidthDownMbps, &record.UDPBufferMB, &record.ManageMode, &agentEnabled, &record.AgentReportIntervalSeconds,
+		&record.AgentTaskPollIntervalSeconds, &record.WatchdogIntervalSeconds, &record.AgentInstallPath, &record.AgentConfigPath, &record.AgentServiceName,
 		&record.DeletedAt, &record.CreatedAt, &record.UpdatedAt,
 	)
 	record.AgentEnabled = agentEnabled == 1
 	record.ObfsDisabled = obfsEnabled == 0
+	record.PortHopEnabled = portHopEnabled == 1
 	return record, err
 }
 

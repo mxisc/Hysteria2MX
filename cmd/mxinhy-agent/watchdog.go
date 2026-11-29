@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"strings"
@@ -27,15 +28,91 @@ func watchdogInterval(seconds int) time.Duration {
 	return time.Duration(seconds) * time.Second
 }
 
+func (a *agent) watchdogSignalChan() chan struct{} {
+	a.watchdogMu.Lock()
+	defer a.watchdogMu.Unlock()
+	if a.watchdogNotifyCh == nil {
+		a.watchdogNotifyCh = make(chan struct{}, 1)
+	}
+	return a.watchdogNotifyCh
+}
+
+func (a *agent) getWatchdogInterval() time.Duration {
+	a.watchdogMu.Lock()
+	seconds := a.cfg.WatchdogIntervalSeconds
+	a.watchdogMu.Unlock()
+	return watchdogInterval(seconds)
+}
+
+func (a *agent) updateWatchdogInterval(nextSeconds int) error {
+	target := int(watchdogInterval(nextSeconds) / time.Second)
+	if int(a.getWatchdogInterval()/time.Second) == target {
+		return nil
+	}
+	path := a.cfg.AgentConfigPath
+	if filepath.IsAbs(path) {
+		data, err := os.ReadFile(path)
+		if err != nil {
+			return err
+		}
+		var payload map[string]json.RawMessage
+		if err := json.Unmarshal(data, &payload); err != nil {
+			return err
+		}
+		encoded, err := json.Marshal(target)
+		if err != nil {
+			return err
+		}
+		payload["watchdog_interval_seconds"] = encoded
+		updated, err := json.Marshal(payload)
+		if err != nil {
+			return err
+		}
+		tmpPath := path + ".watchdog-tmp"
+		defer func() {
+			_ = os.Remove(tmpPath)
+		}()
+		if err := os.WriteFile(tmpPath, updated, 0o600); err != nil {
+			return err
+		}
+		if err := os.Rename(tmpPath, path); err != nil {
+			return err
+		}
+	}
+
+	a.watchdogMu.Lock()
+	a.cfg.WatchdogIntervalSeconds = target
+	ch := a.watchdogNotifyCh
+	a.watchdogMu.Unlock()
+
+	if ch != nil {
+		select {
+		case ch <- struct{}{}:
+		default:
+		}
+	}
+	writeLog("info", "watchdog interval synchronized from panel: %ds", target)
+	return nil
+}
+
 func (a *agent) runServiceWatchdog(ctx context.Context) {
-	ticker := time.NewTicker(watchdogInterval(a.cfg.WatchdogIntervalSeconds))
+	a.runServiceWatchdogWith(ctx, a.recoverService)
+}
+
+func (a *agent) runServiceWatchdogWith(ctx context.Context, check func()) {
+	notifyCh := a.watchdogSignalChan()
+	check()
+	ticker := time.NewTicker(a.getWatchdogInterval())
 	defer ticker.Stop()
 	for {
 		select {
 		case <-ctx.Done():
 			return
 		case <-ticker.C:
-			a.recoverService()
+			check()
+		case <-notifyCh:
+			ticker.Reset(a.getWatchdogInterval())
+			check()
 		}
 	}
 }
