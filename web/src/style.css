@@ -1470,6 +1470,8 @@ button {
 }
 
 .refresh-mode-label input[type="radio"] {
+  margin: 0;
+  flex: 0 0 16px;
   accent-color: #2563eb;
   width: 16px;
   height: 16px;
@@ -2185,15 +2187,19 @@ button {
 }
 
 .logs-filter-actions .refresh-mode-group {
+  height: 40px;
+  box-sizing: border-box;
   flex-wrap: nowrap;
   gap: 8px;
-  padding: 6px;
+  padding: 5px;
   border: 1px solid rgba(148, 163, 184, 0.14);
   border-radius: 999px;
   background: rgba(8, 17, 32, 0.52);
 }
 
 .logs-filter-actions .refresh-mode-label {
+  justify-content: center;
+  line-height: 20px;
   min-height: 28px;
   padding: 0 10px;
   border-radius: 999px;
