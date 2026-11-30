@@ -2794,3 +2794,7 @@ select:not([multiple]):not([size]) {
   background-repeat: no-repeat !important;
   background-size: 12px 12px !important;
 }
+
+.log-page-tabs {
+  margin-bottom: 8px;
+}
