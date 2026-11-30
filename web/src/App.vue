@@ -1497,7 +1497,7 @@ async function loadUsers(page = userPage.value) {
 
 async function loadAuditLogs(page = auditLogPage.value) {
   listLoadErrors.value.audit = false
-  const result = await fetchAuditLogs(selectedLogNodeId.value, page, auditLogPageSize.value).catch(error => {
+  const result = await fetchAuditLogs(null, page, auditLogPageSize.value).catch(error => {
     listLoadErrors.value.audit = true
     throw error
   })
@@ -1693,7 +1693,7 @@ async function setSection(id: SectionId) {
     if (!hasPermission(activeLogTab.value === 'logs' ? 'logs.view' : 'audit.view')) {
       activeLogTab.value = hasPermission('logs.view') ? 'logs' : 'audit'
     }
-    if (!nodesLoaded.value) {
+    if (activeLogTab.value === 'logs' && !nodesLoaded.value) {
       await loadNodes()
     }
     if (activeLogTab.value === 'logs' && hasPermission('logs.view') && !logsLoaded.value) {
@@ -2129,8 +2129,6 @@ async function setLogTab(tab: 'logs' | 'audit') {
 
 async function handleLogNodeChange() {
   logsLoaded.value = false
-  auditLogsLoaded.value = false
-  auditLogPage.value = 1
   stopAuditLogAutoRefreshTimer()
   if (!selectedLogNodeUsesAgent.value) {
     selectedLogSource.value = 'service'
@@ -3127,20 +3125,8 @@ async function handleSendTestNotification() {
                   <button v-if="hasPermission('logs.view')" id="node-log-tab" type="button" role="tab" :aria-selected="activeLogTab === 'logs'" aria-controls="node-log-panel" :class="{ active: activeLogTab === 'logs' }" @click="setLogTab('logs')">节点日志</button>
                   <button v-if="hasPermission('audit.view')" id="audit-log-tab" type="button" role="tab" :aria-selected="activeLogTab === 'audit'" aria-controls="audit-log-panel" :class="{ active: activeLogTab === 'audit' }" @click="setLogTab('audit')">审计日志</button>
                 </div>
-                <strong>{{ selectedLogNode ? `ID #${selectedLogNode.id} · ${selectedLogNode.name}` : '未选择节点' }}</strong>
               </div>
               <div class="logs-filter-actions">
-                <select v-model="selectedLogNodeId" class="search-input node-filter-select" @change="handleLogNodeChange">
-                  <option :value="null">请选择节点</option>
-                  <option v-for="node in nodeList" :key="node.id" :value="node.id">
-                    ID #{{ node.id }} · {{ node.name }}
-                  </option>
-                </select>
-                <div class="audit-page-actions">
-                  <button class="secondary compact-button" :disabled="nodePage <= 1" @click="setNodePage(nodePage - 1)">上一页</button>
-                  <span>{{ nodePage }} / {{ nodePagination.totalPages }}</span>
-                  <button class="secondary compact-button" :disabled="nodePage >= nodePagination.totalPages" @click="setNodePage(nodePage + 1)">下一页</button>
-                </div>
                 <div class="refresh-mode-group">
                   <label class="refresh-mode-label">
                     <input type="radio" v-model="auditLogRefreshMode" value="auto" @change="handleAuditLogRefreshModeChange" />
@@ -3163,6 +3149,18 @@ async function handleSendTestNotification() {
                 <h3>{{ selectedLogSource === 'agent' ? 'Agent 运行日志' : 'Hysteria 运行日志' }}</h3>
               </div>
               <div v-if="hasPermission('logs.view')" class="logs-panel-actions">
+                <select v-model="selectedLogNodeId" class="search-input node-filter-select" @change="handleLogNodeChange">
+                  <option :value="null">请选择节点</option>
+                  <option v-for="node in nodeList" :key="node.id" :value="node.id">
+                    ID #{{ node.id }} · {{ node.name }}
+                  </option>
+                </select>
+                <div class="audit-page-actions">
+                  <button class="secondary compact-button" :disabled="nodePage <= 1" @click="setNodePage(nodePage - 1)">上一页</button>
+                  <span>{{ nodePage }} / {{ nodePagination.totalPages }}</span>
+                  <button class="secondary compact-button" :disabled="nodePage >= nodePagination.totalPages" @click="setNodePage(nodePage + 1)">下一页</button>
+                </div>
+
                 <div class="log-source-switch" role="group" aria-label="日志来源">
                   <button
                     type="button"

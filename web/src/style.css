@@ -2170,14 +2170,8 @@ button {
 }
 
 .logs-filter-title {
-  display: grid;
-  gap: 4px;
-  min-width: 180px;
-}
-
-.logs-filter-title strong {
-  color: #e2e8f0;
-  font-size: 14px;
+  display: flex;
+  min-width: 0;
 }
 
 .logs-filter-actions {
@@ -2185,9 +2179,9 @@ button {
   gap: 10px;
 }
 
-.logs-filter-actions .node-filter-select {
+.logs-panel-actions .node-filter-select {
   min-height: 40px;
-  width: min(280px, 36vw);
+  width: min(240px, 36vw);
 }
 
 .logs-filter-actions .refresh-mode-group {
@@ -2217,6 +2211,7 @@ button {
 
 .logs-panel-actions {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: 10px;
 }
@@ -2704,7 +2699,7 @@ button {
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }
 
-  .logs-filter-actions .node-filter-select {
+  .logs-panel-actions .node-filter-select {
     width: 100%;
   }
 
@@ -2796,5 +2791,7 @@ select:not([multiple]):not([size]) {
 }
 
 .log-page-tabs {
-  margin-bottom: 8px;
+  display: inline-flex;
+  flex: none;
+  margin: 0;
 }
