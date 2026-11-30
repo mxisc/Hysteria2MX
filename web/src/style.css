@@ -2145,7 +2145,7 @@ button {
   max-height: 340px;
 }
 
-.logs-audit-stack {
+.log-page-stack {
   gap: 14px;
   height: 100%;
   grid-template-rows: auto minmax(0, 1fr);
@@ -2207,9 +2207,9 @@ button {
   background: rgba(15, 23, 42, 0.62);
 }
 
-.logs-audit-grid {
+.log-page-body {
   display: grid;
-  grid-template-columns: minmax(0, 1.1fr) minmax(320px, 0.9fr);
+  grid-template-columns: minmax(0, 1fr);
   gap: 16px;
   align-items: stretch;
   min-height: 0;
@@ -2575,7 +2575,6 @@ button {
   .summary-grid,
   .two-up-grid,
   .entity-meta-grid,
-  .logs-audit-grid,
   .mail-notification-grid,
   .traffic-node-grid {
     grid-template-columns: 1fr;

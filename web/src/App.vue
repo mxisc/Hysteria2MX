@@ -98,7 +98,8 @@ const sections = [
   { id: 'nodes', label: '节点配置' },
   { id: 'monitor', label: '节点监控' },
   { id: 'users', label: '用户管理' },
-  { id: 'logsAudit', label: '日志审计' },
+  { id: 'logs', label: '节点日志' },
+  { id: 'audit', label: '审计日志' },
   { id: 'appearance', label: '综合配置' },
   { id: 'notifications', label: '邮件通知' },
   { id: 'permissions', label: '权限控制' },
@@ -440,8 +441,10 @@ function canAccessSection(sectionId: SectionId): boolean {
       return hasPermission('node.view')
     case 'users':
       return hasPermission('user.view')
-    case 'logsAudit':
-      return hasPermission('logs.view') || hasPermission('audit.view')
+    case 'logs':
+      return hasPermission('logs.view')
+    case 'audit':
+      return hasPermission('audit.view')
     case 'appearance':
       return hasPermission('appearance.manage')
     case 'notifications':
@@ -586,7 +589,13 @@ const selectedLogSource = ref<NodeLogSource>('service')
 const pendingDeleteUser = ref<HysteriaUser | null>(null)
 const pendingDeleteNode = ref<HysteriaNodeConfig | null>(null)
 const pendingDeleteAdmin = ref<AdminUser | null>(null)
-const auditLogRefreshMode = ref<'auto' | 'manual'>('auto')
+const logRefreshModes = ref<Record<'logs' | 'audit', 'auto' | 'manual'>>({ logs: 'auto', audit: 'auto' })
+const auditLogRefreshMode = computed({
+  get: () => logRefreshModes.value[currentSection.value === 'audit' ? 'audit' : 'logs'],
+  set: (mode: 'auto' | 'manual') => {
+    logRefreshModes.value[currentSection.value === 'audit' ? 'audit' : 'logs'] = mode
+  },
+})
 let auditLogAutoRefreshTimer: number | null = null
 let userFilterTimer: number | null = null
 
@@ -729,7 +738,7 @@ const selectedLogNodeUsesAgent = computed(() => {
   const node = selectedLogNode.value
   return Boolean(node && node.manage_mode === 'agent' && node.agent_enabled && node.agent)
 })
-const realtimeLogRefreshEnabled = computed(() => auditLogRefreshMode.value === 'auto' && selectedLogNodeUsesAgent.value)
+const realtimeLogRefreshEnabled = computed(() => auditLogRefreshMode.value === 'auto' && (currentSection.value === 'audit' || selectedLogNodeUsesAgent.value))
 const totalNodeCount = computed(() => panel.value.metrics.nodeCount)
 const nodeOverview = computed(() => {
   const totals = {
@@ -1308,20 +1317,20 @@ function visibleLogicalUserDetails(group: HysteriaLogicalUser): HysteriaUser[] {
 
 function startAuditLogAutoRefresh() {
   stopAuditLogAutoRefreshTimer()
-  if (!selectedLogNodeId.value || !selectedLogNodeUsesAgent.value) return
+  if ((currentSection.value !== 'logs' && currentSection.value !== 'audit') || !realtimeLogRefreshEnabled.value) return
 
   auditLogAutoRefreshTimer = window.setInterval(() => {
-    if (hasPermission('logs.view')) {
+    if (currentSection.value === 'logs' && hasPermission('logs.view')) {
       void loadLogs()
     }
-    if (hasPermission('audit.view')) {
+    if (currentSection.value === 'audit' && hasPermission('audit.view')) {
       void loadAuditLogs()
     }
   }, 1000)
 }
 
 function scrollRealtimeLogPanels() {
-  if (!realtimeLogRefreshEnabled.value || currentSection.value !== 'logsAudit') {
+  if (!realtimeLogRefreshEnabled.value || (currentSection.value !== 'logs' && currentSection.value !== 'audit')) {
     return
   }
 
@@ -1679,13 +1688,14 @@ async function setSection(id: SectionId) {
   }
 
   currentSection.value = id
+  stopAuditLogAutoRefreshTimer()
   stopNodeStatusSyncTimer()
 
-  if (id === 'logsAudit' && session.value) {
+  if ((id === 'logs' || id === 'audit') && session.value) {
     if (!nodesLoaded.value) {
       await loadNodes()
     }
-    if (hasPermission('logs.view') && !logsLoaded.value) {
+    if (id === 'logs' && hasPermission('logs.view') && !logsLoaded.value) {
       try {
         await loadLogs()
       } catch {
@@ -1693,7 +1703,7 @@ async function setSection(id: SectionId) {
       }
     }
 
-    if (hasPermission('audit.view') && !auditLogsLoaded.value) {
+    if (id === 'audit' && hasPermission('audit.view') && !auditLogsLoaded.value) {
       try {
         await loadAuditLogs()
       } catch {
@@ -2119,11 +2129,11 @@ async function handleLogNodeChange() {
     selectedLogSource.value = 'service'
   }
 
-  if (currentSection.value !== 'logsAudit' || !session.value) {
+  if ((currentSection.value !== 'logs' && currentSection.value !== 'audit') || !session.value) {
     return
   }
 
-  if (hasPermission('logs.view')) {
+  if (currentSection.value === 'logs' && hasPermission('logs.view')) {
     try {
       await loadLogs()
     } catch {
@@ -2131,7 +2141,7 @@ async function handleLogNodeChange() {
     }
   }
 
-  if (hasPermission('audit.view')) {
+  if (currentSection.value === 'audit' && hasPermission('audit.view')) {
     try {
       await loadAuditLogs()
     } catch {
@@ -3101,12 +3111,12 @@ async function handleSendTestNotification() {
         </section>
       </section>
 
-      <section v-else-if="currentSection === 'logsAudit'" class="content-page">
-        <section class="content-stack logs-audit-stack">
+      <section v-else-if="currentSection === 'logs' || currentSection === 'audit'" class="content-page">
+        <section class="content-stack log-page-stack">
           <article class="card logs-filter-card">
             <div class="logs-filter-toolbar">
               <div class="logs-filter-title">
-                <p class="eyebrow">日志审计</p>
+                <p class="eyebrow">{{ currentSection === 'logs' ? '节点日志' : '审计日志' }}</p>
                 <strong>{{ selectedLogNode ? `ID #${selectedLogNode.id} · ${selectedLogNode.name}` : '未选择节点' }}</strong>
               </div>
               <div class="logs-filter-actions">
@@ -3135,8 +3145,8 @@ async function handleSendTestNotification() {
             </div>
           </article>
 
-          <section class="logs-audit-grid">
-          <article class="card logs-panel-card">
+          <section class="log-page-body">
+          <article v-if="currentSection === 'logs'" class="card logs-panel-card">
             <div class="section-head section-head-wrap">
               <div>
                 <p class="eyebrow">节点日志</p>
@@ -3169,7 +3179,7 @@ async function handleSendTestNotification() {
             }}</pre>
           </article>
 
-          <article class="card logs-panel-card">
+          <article v-else class="card logs-panel-card">
             <div class="section-head section-head-wrap">
               <div>
                 <p class="eyebrow">审计日志</p>
