@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { formatLogText } from './logText'
 import NodeMonitor from './components/NodeMonitor.vue'
 import NodeLossCompensation from './components/NodeLossCompensation.vue'
 import NodePortHopSettings from './components/NodePortHopSettings.vue'
@@ -518,6 +519,7 @@ const userViewFilter = ref<UserViewFilter>('all')
 const busyAction = ref('')
 const logsLoaded = ref(false)
 const logsText = ref('')
+const displayLogsText = computed(() => formatLogText(logsText.value))
 const nodes = ref<HysteriaNodeConfig[]>([])
 const nodesLoaded = ref(false)
 const listLoadErrors = ref<Record<string, boolean>>({})
@@ -3163,7 +3165,7 @@ async function handleSendTestNotification() {
               </div>
             </div>
             <pre ref="logsOutputRef" class="terminal-output large-terminal">{{
-              hasPermission('logs.view') ? (logsText || (logsLoaded ? '暂无日志输出' : '加载中…')) : '当前角色无权查看日志'
+              hasPermission('logs.view') ? (displayLogsText || (logsLoaded ? '暂无日志输出' : '加载中…')) : '当前角色无权查看日志'
             }}</pre>
           </article>
 

@@ -1,4 +1,4 @@
-import { t as getMockNodes } from "./index-B3wAJPoY.js";
+import { t as getMockNodes } from "./index-2WG70dwf.js";
 //#region web/src/services/mockMonitor.ts
 function createMockMonitor(nodeId, range) {
 	const now = Date.now();
@@ -29,7 +29,7 @@ function createMockMonitor(nodeId, range) {
 	}
 	const p = points.at(-1);
 	return {
-		latest_agent_version: "0.1.9",
+		latest_agent_version: "0.1.10",
 		node_id: nodeId,
 		latest: {
 			sampled_at_ms: now,
