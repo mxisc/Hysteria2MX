@@ -2802,21 +2802,6 @@ select:not([multiple]):not([size]) {
   margin: 0;
 }
 
-.command-preview {
-  margin: 12px 0 0;
-  padding: 12px 14px;
-  border-radius: 12px;
-  background: rgba(4, 8, 16, 0.55);
-  border: 1px solid rgba(120, 160, 255, 0.18);
-  color: #d6e4ff;
-  font-size: 12px;
-  line-height: 1.65;
-  white-space: pre-wrap;
-  word-break: break-all;
-  max-height: 180px;
-  overflow: auto;
-}
-
 .form-hint {
   display: block;
   margin-top: 6px;
@@ -2824,3 +2809,4 @@ select:not([multiple]):not([size]) {
   font-size: 12px;
   line-height: 1.6;
 }
+

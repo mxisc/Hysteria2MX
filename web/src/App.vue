@@ -1,4 +1,4 @@
-<script setup lang="ts">
+﻿<script setup lang="ts">
 import { formatLogText } from './logText'
 import NodeMonitor from './components/NodeMonitor.vue'
 import NodeLossCompensation from './components/NodeLossCompensation.vue'
@@ -23,7 +23,6 @@ import {
   fetchNotificationSettings,
   fetchNodes,
   fetchNodeSecret,
-  fetchAgentBootstrap,
   probeRealityTarget,
   fetchOnlineClientPage,
   createNodeWithInstall,
@@ -53,7 +52,7 @@ import {
   updateAdmin,
   updateUser,
 } from './services/hysteriaService'
-import type { AgentBootstrapInfo, RealityProbeResult } from './services/hysteriaService'
+import type { RealityProbeResult } from './services/hysteriaService'
 import { applyMockPanelConfig, getMockNodeRuntimeStatuses, isMockPanelEnabled } from './services/mockPanelData'
 import { fetchSetupStatus, initializeSetup } from './services/setupService'
 import { checkVersion, upgradeVersion } from './services/versionService'
@@ -874,8 +873,6 @@ const protocolHasHysteria = computed(() => nodeForm.value.protocol_mode !== 'vle
 const protocolHasVless = computed(() => nodeForm.value.protocol_mode !== 'hysteria2')
 const realityProbeResult = ref<RealityProbeResult | null>(null)
 const realityProbeBusy = ref(false)
-const agentBootstrapInfo = ref<AgentBootstrapInfo | null>(null)
-const agentBootstrapBusy = ref(false)
 
 async function handleProbeReality() {
   if (realityProbeBusy.value) return
@@ -891,32 +888,6 @@ async function handleProbeReality() {
   }
 }
 
-async function handleFetchAgentBootstrap() {
-  if (agentBootstrapBusy.value) return
-  if (!editingNodeId.value) {
-    showToast('请先保存节点后再获取 Agent 安装命令', 'error')
-    return
-  }
-  agentBootstrapBusy.value = true
-  try {
-    agentBootstrapInfo.value = await fetchAgentBootstrap(editingNodeId.value)
-  } catch (error) {
-    showToast(error instanceof Error ? error.message : 'Agent 安装命令获取失败', 'error')
-  } finally {
-    agentBootstrapBusy.value = false
-  }
-}
-
-async function copyAgentBootstrapCommand() {
-  const command = agentBootstrapInfo.value?.command
-  if (!command) return
-  try {
-    await navigator.clipboard.writeText(command)
-    showToast('安装命令已复制', 'success')
-  } catch {
-    showToast('复制失败，请手动选择命令复制', 'error')
-  }
-}
 const pendingDeleteNodeMessage = computed(() => {
   const nodeName = pendingDeleteNode.value?.name || '-'
   return `是否删除节点：${nodeName}`
@@ -3738,13 +3709,13 @@ async function handleSendTestNotification() {
           </label>
           <div class="form-field">
             <span>部署位置</span>
-            <NodeRadioGroup v-model="nodeForm.deploy_mode" label="部署位置" :options="[{value: 'ssh', label: '远程部署'}, {value: 'local', label: '本地部署'}, {value: 'agent', label: 'Agent 部署'}]" />
+            <NodeRadioGroup v-model="nodeForm.deploy_mode" label="部署位置" :options="[{value: 'ssh', label: '远程部署'}, {value: 'local', label: '本地部署'}]" />
           </div>
           <div class="form-field">
             <span>协议模式</span>
             <NodeRadioGroup v-model="nodeForm.protocol_mode" label="协议模式" :options="[{value: 'hysteria2', label: 'Hysteria2'}, {value: 'vless_reality', label: 'VLESS+REALITY'}, {value: 'dual', label: '双协议'}]" />
           </div>
-          <label v-if="nodeForm.deploy_mode === 'ssh' || nodeForm.deploy_mode === 'agent'" class="form-field">
+          <label v-if="nodeForm.deploy_mode === 'ssh'" class="form-field">
             <span>服务器地址</span>
             <input v-model="nodeForm.host" type="text" placeholder="1.2.3.4 或 server.example.com" />
           </label>
@@ -3917,22 +3888,6 @@ async function handleSendTestNotification() {
           </div>
         </div>
 
-        <div v-if="nodeForm.deploy_mode === 'agent'" class="advanced-panel">
-          <div class="section-head">
-            <div>
-              <p class="eyebrow">Agent 引导</p>
-              <h3>无 SSH 安装</h3>
-            </div>
-          </div>
-          <small class="form-hint">节点无需开放 SSH。保存节点后获取一次性安装命令，在服务器以 root 执行，Agent 会自动注册上线。</small>
-          <div class="hero-actions">
-            <button class="secondary" type="button" :disabled="agentBootstrapBusy" @click="handleFetchAgentBootstrap">
-              {{ agentBootstrapBusy ? '生成中…' : '获取 Agent 安装命令' }}
-            </button>
-            <button v-if="agentBootstrapInfo" class="secondary" type="button" @click="copyAgentBootstrapCommand">复制命令</button>
-          </div>
-          <pre v-if="agentBootstrapInfo" class="command-preview">{{ agentBootstrapInfo.command }}</pre>
-        </div>
         <div v-if="protocolHasHysteria" class="node-feature-switches">
           <NodeObfsSettings v-model:enabled="nodeForm.obfs_enabled" v-model:password="nodeForm.obfs_password" :saved="nodeSecretSaved('obfs_password')" @reveal="revealNodeObfs" />
           <NodeLossCompensation v-model="nodeForm.disable_loss_compensation" />
@@ -4275,6 +4230,7 @@ async function handleSendTestNotification() {
 
 .node-editor .key-upload-panel{background:transparent;border:0;padding:0}.node-editor .key-upload-summary,.node-editor .key-upload-summary-ready{min-height:44px;box-sizing:border-box;background:var(--panel-bg-soft);border:1px solid var(--panel-border);border-radius:11px;padding:6px 10px;box-shadow:none}.node-editor .key-upload-name{font-size:13px;color:var(--text-main);margin:0}.node-editor .key-upload-trigger{background:transparent;border:1px solid var(--panel-border);border-radius:8px;font-size:12px;padding:5px 10px}
 </style>
+
 
 
 

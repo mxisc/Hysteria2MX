@@ -219,7 +219,6 @@ func (a *App) routes() http.Handler {
 	mux.HandleFunc("GET /api/app-settings", a.handleAppSettings)
 	mux.HandleFunc("GET /api/mock-mode", a.handleMockMode)
 	mux.HandleFunc("GET /api/agent/download/", a.handleAgentDownload)
-	mux.HandleFunc("GET /api/agent/install.sh", a.handleAgentInstallScript)
 	mux.HandleFunc("POST /api/agent/register", a.handleAgentRegister)
 	mux.HandleFunc("POST /api/agent/heartbeat", a.handleAgentHeartbeat)
 	mux.HandleFunc("POST /api/agent/metrics", a.handleAgentMetrics)
@@ -249,7 +248,6 @@ func (a *App) routes() http.Handler {
 	mux.HandleFunc("DELETE /api/admins/", a.handleDeleteAdmin)
 	mux.HandleFunc("GET /api/panel/state", a.handlePanelState)
 	mux.HandleFunc("GET /api/nodes/{id}/secret", a.handleNodeSecret)
-	mux.HandleFunc("GET /api/nodes/{id}/agent-bootstrap", a.handleNodeAgentBootstrap)
 	mux.HandleFunc("GET /api/nodes/current", a.handleCurrentNode)
 	mux.HandleFunc("GET /api/nodes/{id}/cpu-protection", a.handleCPUProtection)
 	mux.HandleFunc("GET /api/nodes/{id}/monitor", a.handleNodeMonitor)
@@ -398,63 +396,6 @@ func (a *App) handleRealityProbe(writer http.ResponseWriter, request *http.Reque
 		return
 	}
 	a.writeJSON(writer, http.StatusOK, apiEnvelope{Success: true, Data: result})
-}
-
-func (a *App) handleNodeAgentBootstrap(writer http.ResponseWriter, request *http.Request) {
-	user, ok := requireUser(request.Context(), a.auth, writer, request)
-	if !ok || !requirePermission(user, "node.manage", writer) {
-		return
-	}
-	id, err := strconv.ParseInt(request.PathValue("id"), 10, 64)
-	if err != nil || id <= 0 {
-		writeError(writer, http.StatusNotFound, "节点不存在")
-		return
-	}
-	node, err := a.hysteria.getStoredNode(request.Context(), id)
-	if err != nil || node == nil || node.DeletedAt.Valid {
-		writeError(writer, http.StatusNotFound, "节点不存在")
-		return
-	}
-	if normalizeDeployMode(node.DeployMode) != "agent" {
-		writeError(writer, http.StatusBadRequest, "该节点的部署方式不是 Agent，无需获取 Agent 安装命令")
-		return
-	}
-	info, err := a.hysteria.buildAgentInstallCommand(request.Context(), *node, resolvePublicAPIBaseURL(request, a.config))
-	if err != nil {
-		writeError(writer, http.StatusBadRequest, httpSafeError(err, "Agent 安装命令生成失败"))
-		return
-	}
-	writer.Header().Set("Cache-Control", "no-store")
-	a.writeJSON(writer, http.StatusOK, apiEnvelope{Success: true, Data: info})
-}
-
-func (a *App) handleAgentInstallScript(writer http.ResponseWriter, request *http.Request) {
-	agentID := strings.TrimSpace(request.URL.Query().Get("agent_id"))
-	expiresAt := int64(readQueryInt(request, "expires", 0))
-	signature := strings.TrimSpace(request.URL.Query().Get("signature"))
-	if _, err := a.agents.authorizeInstallScript(request.Context(), agentID, expiresAt, signature); err != nil {
-		writeError(writer, http.StatusForbidden, "Agent 安装命令无效或已过期，请回到面板重新获取")
-		return
-	}
-	record, err := a.agents.getAgentRecordByAgentID(request.Context(), agentID)
-	if err != nil || record == nil {
-		writeError(writer, http.StatusForbidden, "Agent 安装命令无效或已过期，请回到面板重新获取")
-		return
-	}
-	node, err := a.hysteria.getStoredNode(request.Context(), int64Value(record["node_id"]))
-	if err != nil || node == nil || node.DeletedAt.Valid {
-		writeError(writer, http.StatusNotFound, "节点不存在")
-		return
-	}
-	script, err := a.hysteria.renderAgentInstallScript(request.Context(), *node, resolvePublicAPIBaseURL(request, a.config))
-	if err != nil {
-		writeError(writer, http.StatusBadRequest, httpSafeError(err, "Agent 安装脚本生成失败"))
-		return
-	}
-	writer.Header().Set("Content-Type", "text/x-shellscript; charset=utf-8")
-	writer.Header().Set("Cache-Control", "no-store")
-	writer.WriteHeader(http.StatusOK)
-	_, _ = io.WriteString(writer, script)
 }
 
 func (a *App) handleHysteriaAuth(writer http.ResponseWriter, request *http.Request) {

@@ -4,7 +4,7 @@ export type ServiceAction = 'start' | 'stop' | 'restart' | 'status' | 'upgrade-a
 export type TlsMode = 'acme' | 'self_signed'
 export type AdminRole = 'super_admin' | 'operator' | 'auditor' | 'viewer'
 export type AdminStatus = 'active' | 'disabled'
-export type NodeDeployMode = 'ssh' | 'local' | 'agent'
+export type NodeDeployMode = 'ssh' | 'local'
 export type ProtocolMode = 'hysteria2' | 'vless_reality' | 'dual'
 export type NodeLogSource = 'service' | 'agent' | 'xray'
 export type NodeManageMode = 'agent' | 'ssh'
@@ -516,6 +516,7 @@ export interface NodeMonitorData {
   bucket_ms: number
   retention_days: number
 }
+
 
 
 

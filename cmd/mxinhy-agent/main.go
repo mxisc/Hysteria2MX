@@ -714,8 +714,6 @@ func (a *agent) executeTask(task task) commandResult {
 		return a.kickClients(task.Payload)
 	case 13:
 		return a.syncLocalAuth(task.Payload)
-	case 14:
-		return a.runScriptTask(task.Payload, "install")
 	case 15:
 		return a.applyXrayConfig(task.Payload)
 	case 16:

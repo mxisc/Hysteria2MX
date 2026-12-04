@@ -6,7 +6,7 @@ Hysteria2MX 是一个面向 Hysteria2 的 Web 控制面板，用于集中管理�
 
 - 多节点管理：新增、编辑、安装、卸载、启停和配置下发
 - 用户管理：账号状态、到期时间、流量配额、实时用量和订阅链接
-- 节点 Agent：支持节点状态上报、任务执行、日志读取和本地认证同步；无需 SSH 即可生成一次性安装命令完成引导
+- 节点 Agent：支持节点状态上报、任务执行、日志读取和本地认证同步；首次安装由面板通过 SSH 自动完成 Agent 引导
 - 多协议节点：支持 Hysteria2、VLESS + REALITY + Vision，以及同机双协议共存，订阅自动输出对应格式
 - 可选节点 CPU 动态保护：整机高负载时降低 Hysteria 运行时 CPU 配额，负载回落后缓慢恢复；见 [配置与边界](docs/cpu-protection.md)
 - 流量统计：展示节点总览、用户用量、在线连接和历史趋势
@@ -169,4 +169,5 @@ storage/                运行时数据目录
 推送 `v*` 标签后，GitHub Actions 构建并发布 `hysteria2-plan.tar.gz` 到 GitHub Releases。在线更新读取正式 Release，只接受包含此运行包的版本。
 
 生产自动部署需配置 `production` 环境的 `SSH_PRIVATE_KEY`、`DEPLOY_KNOWN_HOSTS`，以及 `DEPLOY_HOST`、`DEPLOY_USER`、`DEPLOY_PATH`、`DEPLOY_PORT` 变量；设置 `DEPLOY_ENABLED=true` 后在标签构建完成时部署，也可手动运行工作流并选择部署。
+
 

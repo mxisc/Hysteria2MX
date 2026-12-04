@@ -40,7 +40,6 @@ const (
 	opcodeRestartAgent     = 11
 	opcodeKickClients      = 12
 	opcodeSyncLocalAuth    = 13
-	opcodeInstallRuntime   = 14
 	opcodeApplyXrayConfig  = 15
 	opcodeFetchXrayStats   = 16
 	opcodeUninstallRuntime = 17
@@ -522,8 +521,6 @@ func opcodeLabel(opcode int) string {
 		return "踢下线用户"
 	case opcodeSyncLocalAuth:
 		return "同步本地鉴权"
-	case opcodeInstallRuntime:
-		return "安装运行时"
 	case opcodeApplyXrayConfig:
 		return "下发 Xray 配置"
 	case opcodeFetchXrayStats:

@@ -1,4 +1,4 @@
-package panel
+﻿package panel
 
 import (
 	"context"
@@ -1789,17 +1789,6 @@ func (s *hysteriaService) normalizeNodePayload(payload map[string]any, current *
 		data["ssh_password"] = ""
 		data["ssh_private_key_path"] = ""
 		data["sudo_password"] = ""
-	case "agent":
-		// Agent 模式只要求主机可达，面板通过 agent 通道下发安装与配置任务，不再需要 SSH 凭据。
-		data["host"] = defaultString(toTrimmedString(payload["host"]), toString(currentMap["host"]))
-		data["ssh_port"] = 22
-		data["ssh_username"] = defaultString(toTrimmedString(payload["ssh_username"]), defaultString(toString(currentMap["ssh_username"]), "root"))
-		data["ssh_auth_type"] = "password"
-		data["ssh_password"] = ""
-		data["ssh_private_key_path"] = ""
-		data["sudo_password"] = ""
-		data["manage_mode"] = "agent"
-		data["agent_enabled"] = true
 	default:
 		if data["ssh_auth_type"] == "key" {
 			if token := toTrimmedString(payload["ssh_private_key_token"]); token != "" {
@@ -2421,9 +2410,6 @@ func (s *hysteriaService) install(ctx context.Context, apiBaseURL string, nodeID
 	if err != nil || node == nil {
 		return nil, errors.New("请先保存 SSH 和 Hysteria2 配置")
 	}
-	if normalizeDeployMode(node.DeployMode) == "agent" {
-		return s.installViaAgent(ctx, *node, apiBaseURL)
-	}
 	if !protocolModeHasHysteria2(node.ProtocolMode) && nodeHasVlessReality(*node) {
 		return s.installVlessOnlyOverSSH(ctx, *node, apiBaseURL)
 	}
@@ -2516,6 +2502,9 @@ func (s *hysteriaService) install(ctx context.Context, apiBaseURL string, nodeID
 	restartResult["output"] = joinInstallOutputs(preflightOutput, toString(restartResult["output"]))
 	return restartResult, nil
 }
+
+// xrayInstallScript installs Xray-core through the official XTLS installer.
+const xrayInstallScript = `bash -c "$(curl -fsSL https://github.com/XTLS/Xray-install/raw/main/install-release.sh)" @ install`
 
 // installXrayRuntime installs Xray-core over SSH and writes the generated REALITY config.
 func (s *hysteriaService) installXrayRuntime(ctx context.Context, node nodeRecord, apiBaseURL string) (map[string]any, error) {
@@ -3173,7 +3162,7 @@ func (s *hysteriaService) humanizeNodeInstallOutput(output string) string {
 	case strings.Contains(lower, "failed to connect to 127.0.0.1 port 80"),
 		strings.Contains(lower, "failed to connect to localhost port 80"),
 		strings.Contains(lower, "http://127.0.0.1"),
-		strings.Contains(message, "Agent 部署需要可访问的面板 API 地址"):
+		strings.Contains(message, "Agent 引导需要可访问的面板 API 地址"):
 		return "节点安装失败：Agent 无法访问面板接口。请先在系统设置中配置可被节点访问的面板公网地址（public_api_base_url），并确认节点可以访问该地址后再重试"
 	case strings.Contains(lower, "unit mxinhy-agent.service not found"),
 		strings.Contains(lower, "failed to restart mxinhy-agent.service"):
@@ -3629,14 +3618,10 @@ func normalizeManageMode(value string) string {
 }
 
 func normalizeDeployMode(value string) string {
-	switch strings.TrimSpace(value) {
-	case "local":
+	if strings.TrimSpace(value) == "local" {
 		return "local"
-	case "agent":
-		return "agent"
-	default:
-		return "ssh"
 	}
+	return "ssh"
 }
 
 func normalizeSSHAuthType(value string) string {
@@ -3841,3 +3826,4 @@ func valueOrNil[T any](item *T, getter func(*T) any) any {
 	}
 	return getter(item)
 }
+

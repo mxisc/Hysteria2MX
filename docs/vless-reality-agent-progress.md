@@ -10,7 +10,7 @@
 | ✅ | S1 数据库迁移与变更文档 | 迁移脚本、`schema.sql`、变更文档 |
 | ✅ | S2 面板协议模型与 Xray 配置生成 | `vless_reality.go`、节点/用户模型、REALITY 密钥、配置生成、探测 |
 | ✅ | S3 多协议订阅与用户 UUID 管理 | 订阅 URI / Clash 输出接入 VLESS |
-| ✅ | S4 Agent 远程部署协议与面板 API | 无 SSH 的 Agent 引导安装、安装命令接口、运行时安装任务 |
+| ✅ | S4 Agent 远程部署协议与面板 API | Agent 由 SSH/本地安装自动引导（Agent 部署入口已按需求移除） |
 | ✅ | S5 Agent 轻量 Xray 与核心托管 | Xray 安装、配置下发、statsquery 流量采集 |
 | ✅ | S6 Agent 多协议心跳、看门狗与日志整合 | 双协议状态、流量合并、服务动作、日志与自愈 |
 | ✅ | S7 前端协议选择与 REALITY 配置界面 | 节点表单、协议切换、目标探测、Agent 引导、日志选项卡 |
@@ -34,8 +34,8 @@
 - `internal/panel/hysteria.go`
   - `nodeRecord` / `userRecord` 扩展协议字段；`scanNodeRecord`（`reality_private_key` 用 `sql.NullString`）、`scanUserRecord` 同步。
   - 所有 `server_nodes` / `hysteria_users` 查询的列顺序与扫描字段对齐。
-  - `normalizeDeployMode` 支持 `agent`；`normalizeNodePayload` 处理 agent 部署（无需 SSH 凭据）、纯 VLESS（不强制域名/ACME）与 dual（保留 Hysteria2 校验）。
-  - `assertNodeIdentityAvailable` 纳入 `protocol_mode` / `vless_listen_port`，agent 模式按主机维度去重。
+  - `normalizeDeployMode` 仅保留 `ssh` / `local`；`normalizeNodePayload` 处理纯 VLESS（不强制域名/ACME）与 dual（保留 Hysteria2 校验）。
+  - `assertNodeIdentityAvailable` 纳入 `protocol_mode` / `vless_listen_port`。
   - `normalizeUserPayload` 自动生成/校验 `vless_uuid`；订阅用户同步时补齐 UUID。
 - `internal/panel/node_secret.go`：`reality_private_key` 参与脱敏与按需查看。
 - `internal/panel/vless_reality.go` 的单元测试曾覆盖密钥往返、UUID、dest/serverNames/shortIds、Xray 配置、agent/dual/编辑保留密钥与探测 SSRF 防护；按用户要求，测试文件已移入 `Trash/`。
@@ -48,13 +48,13 @@
 - 订阅解析时对缺失/非法 `vless_uuid` 自动补发并落库；订阅信息接口返回节点 `protocol_mode`。
 - 订阅测试曾覆盖 URI 参数、Clash 代理、dual 双协议与无 UUID 跳过；测试文件已移入 `Trash/`。
 
-## S4 —— Agent 远程部署协议与面板 API ✅
+## S4 —— Agent 远程部署协议与面板 API
 
-- 无 SSH 引导安装：`GET /api/agent/install.sh?agent_id=&expires=&signature=`（HMAC 签名，有效期 15 分钟）返回 root 引导脚本，自动识别架构、下载 agent、写入配置与 systemd 单元并启动。
-- 面板接口：`GET /api/nodes/{id}/agent-bootstrap` 返回一次性安装命令（`curl -fsSL ... | sudo bash`），仅 `node.manage` 权限可用，且只对 `deploy_mode=agent` 节点开放。
-- `deploy_mode=agent` 节点的安装流程不再走 SSH：agent 离线时返回安装命令；在线时通过新增 opcode `14`（运行时安装）执行运行时安装脚本，随后下发配置并重启。
-- Agent 新增 `installRuntime` 任务与 `runCommandWithTimeout`（安装 240s 超时），其余命令保持 15s。
-- 安装引导测试曾覆盖签名、安装命令 URL、引导脚本内容与 root 校验；测试文件已移入 `Trash/`。
+> 2026-12-05 调整：按用户要求，**已移除「Agent 部署」模式**。首次安装统一走远程部署（SSH）或本地部署，Agent 由面板在安装过程中自动引导，不再需要手动登录节点执行命令。
+
+- 保留能力：`deploy_mode=agent` 的数据库枚举值仅作历史兼容，面板不再生成或支持该部署方式。
+- Agent 引导仍由 SSH/本地安装流程自动完成（`deployAgentBootstrap`），运维模式可选 Agent 或 SSH。
+- 卸载仍支持 Agent 在线时通过 opcode `17` 清理运行时，并以脱离进程方式移除 Agent 自身。
 
 ## S5 —— Agent 轻量 Xray 与核心托管 ✅
 
@@ -74,9 +74,9 @@
 
 ## S7 —— 前端协议选择与 REALITY 配置界面 ✅
 
-- 节点表单：部署位置新增「Agent 部署」，协议模式三选一；纯 VLESS 时隐藏 Hysteria2 专属字段（TLS、域名、ACME、混淆等）。
+- 节点表单：部署位置保留「远程部署 / 本地部署」，协议模式三选一；纯 VLESS 时隐藏 Hysteria2 专属字段（TLS、域名、ACME、混淆等）。
 - REALITY 参数区：port、服务名、配置路径、API 监听、dest、serverNames、ShortID、指纹、Flow、xver、公钥（只读）；目标探测按钮调用 `POST /api/nodes/reality-probe` 校验 TLS 1.3 + H2 并展示 RTT。
-- Agent 引导：部署位置为 agent 时提供「获取 Agent 安装命令」与一键复制。
+- Agent 不单独作为部署入口：首次安装填 SSH 即可，面板自动完成 Agent 引导。
 - 节点列表展示协议类型与端口（`udp` / `tcp` / 双协议）；日志页新增「Xray」选项卡。
 - 前端 `vue-tsc --noEmit` 与 `npm run build` 均通过。
 
