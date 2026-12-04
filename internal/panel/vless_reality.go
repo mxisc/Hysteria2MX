@@ -695,5 +695,8 @@ func appendVlessClashProxy(builder *strings.Builder, name string, node nodeRecor
 	if shortID := vlessRealityShortID(node); shortID != "" {
 		builder.WriteString("      short-id: " + yamlQuote(shortID) + "\n")
 	}
+	// Xray 26.x 默认启用 X25519MLKEM768；Mihomo 默认会移除该 key share 导致 REALITY
+	// 认证失败，显式开启后新旧内核都能兼容（旧内核会忽略未知字段）。
+	builder.WriteString("      support-x25519mlkem768: true\n")
 	return true
 }
