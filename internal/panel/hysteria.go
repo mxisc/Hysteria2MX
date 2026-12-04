@@ -2522,8 +2522,8 @@ func (s *hysteriaService) installXrayRuntime(ctx context.Context, node nodeRecor
 	configBase64 := toString(payload["xray_config_base64"])
 	serviceName := defaultString(node.VlessServiceName, defaultVlessServiceName)
 	configPath := defaultString(node.VlessConfigPath, defaultVlessConfigPath)
-	command := fmt.Sprintf("mkdir -p $(dirname %s) && echo %s | base64 -d > %s && systemctl enable %s >/dev/null 2>&1 || true && systemctl restart %s",
-		shellQuote(configPath), shellQuote(configBase64), shellQuote(configPath), shellQuote(serviceName), shellQuote(serviceName))
+	command := fmt.Sprintf("mkdir -p $(dirname %s) && echo %s | base64 -d > %s && (chown xray:xray %s 2>/dev/null || true) && chmod 600 %s && (systemctl enable %s >/dev/null 2>&1 || true) && systemctl restart %s",
+		shellQuote(configPath), shellQuote(configBase64), shellQuote(configPath), shellQuote(configPath), shellQuote(configPath), shellQuote(serviceName), shellQuote(serviceName))
 	return s.remote.run(node, command, "ssh/deploy-xray")
 }
 
@@ -3090,8 +3090,8 @@ func (s *hysteriaService) deployConfigOverSSH(ctx context.Context, node nodeReco
 	if nodeHasVlessReality(node) {
 		serviceName := defaultString(node.VlessServiceName, defaultVlessServiceName)
 		configPath := defaultString(node.VlessConfigPath, defaultVlessConfigPath)
-		commands = append(commands, fmt.Sprintf("mkdir -p $(dirname %s) && echo %s | base64 -d > %s && systemctl enable %s >/dev/null 2>&1 || true; systemctl restart %s",
-			shellQuote(configPath), shellQuote(toString(payload["xray_config_base64"])), shellQuote(configPath), shellQuote(serviceName), shellQuote(serviceName)))
+		commands = append(commands, fmt.Sprintf("mkdir -p $(dirname %s) && echo %s | base64 -d > %s && (chown xray:xray %s 2>/dev/null || true) && chmod 600 %s && (systemctl enable %s >/dev/null 2>&1 || true) && systemctl restart %s",
+			shellQuote(configPath), shellQuote(toString(payload["xray_config_base64"])), shellQuote(configPath), shellQuote(configPath), shellQuote(configPath), shellQuote(serviceName), shellQuote(serviceName)))
 	}
 	if len(commands) == 0 {
 		return map[string]any{"command": "", "output": "该节点没有需要下发的运行时配置", "exitCode": 0}, nil

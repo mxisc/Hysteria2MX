@@ -124,6 +124,9 @@ func (a *agent) applyXrayConfig(payload map[string]interface{}) commandResult {
 			return commandResult{ExitCode: 1, Output: err.Error()}
 		}
 	}
+	// The official Xray unit runs as the unprivileged "xray" user, so the config must
+	// stay readable by that user even though the agent writes it as root.
+	_, _ = runCommand("chown xray:xray " + shellQuote(configPath) + " 2>/dev/null || true; chmod 600 " + shellQuote(configPath))
 
 	testOutput, testErr := runCommand("xray run -test -config " + shellQuote(configPath))
 	if testErr != nil {
