@@ -1,4 +1,4 @@
-﻿package panel
+package panel
 
 import (
 	"context"
@@ -2544,11 +2544,27 @@ func (s *hysteriaService) installVlessOnlyOverSSH(ctx context.Context, node node
 	if err != nil {
 		return nil, err
 	}
-	result["output"] = joinInstallOutputs(preflightOutput, toString(result["output"]))
+	outputs := []string{preflightOutput, toString(result["output"])}
 	if intValue(result["exitCode"]) != 0 {
-		result["output"] = s.humanizeNodeInstallOutput(toString(result["output"]))
+		result["output"] = s.humanizeNodeInstallOutput(joinInstallOutputs(outputs...))
+		return result, nil
 	}
-	return result, nil
+	if s.shouldUseAgent(node) && s.agents != nil {
+		agentResult, agentErr := s.deployAgentBootstrap(ctx, node, apiBaseURL)
+		if agentErr != nil {
+			return nil, agentErr
+		}
+		outputs = append(outputs, toString(agentResult["output"]))
+		if intValue(agentResult["exitCode"]) != 0 {
+			agentResult["output"] = s.humanizeNodeInstallOutput(joinInstallOutputs(outputs...))
+			return agentResult, nil
+		}
+	}
+	return map[string]any{
+		"command":  "ssh/install-vless",
+		"output":   joinInstallOutputs(outputs...),
+		"exitCode": 0,
+	}, nil
 }
 
 func (s *hysteriaService) ensureNodeInstallDependencies(node nodeRecord) (map[string]any, error) {
@@ -2694,6 +2710,13 @@ func (s *hysteriaService) deployConfig(ctx context.Context, apiBaseURL string, n
 	}
 	if s.shouldUseAgent(*node) && s.agents != nil {
 		if agent, err := s.agents.getAgentRecordByNodeID(ctx, node.ID); err == nil && agent != nil {
+			if nodeHasVlessReality(*node) && !s.agentSupportsXray(ctx, node.ID) {
+				return map[string]any{
+					"command":  "agent:write-config",
+					"exitCode": 1,
+					"output":   "节点 Agent 尚未支持 Xray 管理。请在节点页面重新执行一次「安装」，更新 Agent 配置与 Xray 运行时后再同步。",
+				}, nil
+			}
 			payload, err := s.buildConfigTaskPayload(ctx, *node, apiBaseURL)
 			if err != nil {
 				return nil, err
@@ -2702,6 +2725,17 @@ func (s *hysteriaService) deployConfig(ctx context.Context, apiBaseURL string, n
 		}
 	}
 	return s.deployConfigOverSSH(ctx, *node, apiBaseURL)
+}
+
+func (s *hysteriaService) agentSupportsXray(ctx context.Context, nodeID int64) bool {
+	if s == nil || s.db == nil {
+		return false
+	}
+	var capabilities sql.NullString
+	if err := s.db.QueryRowContext(ctx, `SELECT capabilities_json FROM node_agents WHERE node_id = ? LIMIT 1`, nodeID).Scan(&capabilities); err != nil {
+		return false
+	}
+	return capabilities.Valid && strings.Contains(capabilities.String, `"xray"`)
 }
 
 func (s *hysteriaService) serviceAction(ctx context.Context, action string, nodeID int64) (map[string]any, error) {
@@ -3048,9 +3082,21 @@ func (s *hysteriaService) deployConfigOverSSH(ctx context.Context, node nodeReco
 	if err != nil {
 		return nil, err
 	}
-	command := fmt.Sprintf("mkdir -p $(dirname %s) && echo %s | base64 -d | tee %s >/dev/null",
-		shellQuote(node.ConfigPath), shellQuote(toString(payload["config_base64"])), shellQuote(node.ConfigPath))
-	return s.remote.run(node, command, "")
+	commands := make([]string, 0, 2)
+	if protocolModeHasHysteria2(node.ProtocolMode) {
+		commands = append(commands, fmt.Sprintf("mkdir -p $(dirname %s) && echo %s | base64 -d | tee %s >/dev/null",
+			shellQuote(node.ConfigPath), shellQuote(toString(payload["config_base64"])), shellQuote(node.ConfigPath)))
+	}
+	if nodeHasVlessReality(node) {
+		serviceName := defaultString(node.VlessServiceName, defaultVlessServiceName)
+		configPath := defaultString(node.VlessConfigPath, defaultVlessConfigPath)
+		commands = append(commands, fmt.Sprintf("mkdir -p $(dirname %s) && echo %s | base64 -d > %s && systemctl enable %s >/dev/null 2>&1 || true; systemctl restart %s",
+			shellQuote(configPath), shellQuote(toString(payload["xray_config_base64"])), shellQuote(configPath), shellQuote(serviceName), shellQuote(serviceName)))
+	}
+	if len(commands) == 0 {
+		return map[string]any{"command": "", "output": "该节点没有需要下发的运行时配置", "exitCode": 0}, nil
+	}
+	return s.remote.run(node, strings.Join(commands, " && "), "")
 }
 
 func (s *hysteriaService) prepareTLSAssets(ctx context.Context, node nodeRecord) (map[string]any, error) {
@@ -3107,6 +3153,11 @@ func (s *hysteriaService) deployAgentBootstrap(ctx context.Context, node nodeRec
 		"report_interval_seconds":    bootstrap["report_interval_seconds"],
 		"task_poll_interval_seconds": bootstrap["task_poll_interval_seconds"],
 		"agent_service_name":         bootstrap["agent_service_name"],
+		"protocol_mode":              normalizeProtocolMode(node.ProtocolMode),
+		"vless_listen_port":          maxInt(node.VlessListenPort, defaultVlessListenPort),
+		"vless_service_name":         defaultString(node.VlessServiceName, defaultVlessServiceName),
+		"vless_config_path":          defaultString(node.VlessConfigPath, defaultVlessConfigPath),
+		"vless_api_listen":           defaultString(node.VlessAPIListen, defaultVlessAPIListen),
 	})
 	if err != nil {
 		return nil, errors.New("Agent 配置生成失败")
@@ -3826,4 +3877,3 @@ func valueOrNil[T any](item *T, getter func(*T) any) any {
 	}
 	return getter(item)
 }
-
