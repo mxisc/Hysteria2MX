@@ -406,7 +406,8 @@ func buildXrayRealityConfig(node nodeRecord, users []userRecord) (string, error)
 
 	config := map[string]any{
 		"log": map[string]any{
-			"loglevel": "warning",
+			"loglevel": "info",
+			"dnsLog":   false,
 		},
 		"api": map[string]any{
 			"tag":      "api",
@@ -438,7 +439,6 @@ func buildXrayRealityConfig(node nodeRecord, users []userRecord) (string, error)
 			},
 			{
 				"tag":      "vless-reality",
-				"listen":   "0.0.0.0",
 				"port":     listenPort,
 				"protocol": "vless",
 				"settings": map[string]any{
@@ -628,6 +628,17 @@ func vlessRealityListenPort(node nodeRecord) int {
 	return defaultVlessListenPort
 }
 
+func vlessRealityConnectHost(node nodeRecord) string {
+	host := strings.Trim(strings.TrimSpace(node.Host), "[]")
+	lower := strings.ToLower(host)
+	if host == "" || lower == "127.0.0.1" || lower == "localhost" || lower == "::1" {
+		if domain := strings.Trim(strings.TrimSpace(node.Domain), "[]"); domain != "" {
+			return domain
+		}
+	}
+	return host
+}
+
 // buildVlessRealityProxyURI renders a standard vless:// share link for a node/user pair.
 // It returns an empty string when the user has no valid UUID yet.
 func buildVlessRealityProxyURI(node nodeRecord, user userRecord) string {
@@ -656,8 +667,12 @@ func buildVlessRealityProxyURI(node nodeRecord, user userRecord) string {
 		params.Set("flow", flow)
 	}
 
-	host := strings.Trim(strings.TrimSpace(node.Host), "[]")
-	label := url.QueryEscape(user.Username + "@" + node.Name)
+	host := vlessRealityConnectHost(node)
+	name := user.Username + "@" + node.Name
+	if normalizeProtocolMode(node.ProtocolMode) == protocolModeDual {
+		name += " [VLESS]"
+	}
+	label := url.QueryEscape(name)
 	return fmt.Sprintf("vless://%s@%s?%s#%s", uuid, net.JoinHostPort(host, strconv.Itoa(vlessRealityListenPort(node))), params.Encode(), label)
 }
 
@@ -679,7 +694,7 @@ func appendVlessClashProxy(builder *strings.Builder, name string, node nodeRecor
 
 	builder.WriteString("  - name: " + yamlQuote(name) + "\n")
 	builder.WriteString("    type: vless\n")
-	builder.WriteString("    server: " + yamlQuote(strings.Trim(strings.TrimSpace(node.Host), "[]")) + "\n")
+	builder.WriteString("    server: " + yamlQuote(vlessRealityConnectHost(node)) + "\n")
 	builder.WriteString(fmt.Sprintf("    port: %d\n", vlessRealityListenPort(node)))
 	builder.WriteString("    uuid: " + yamlQuote(uuid) + "\n")
 	builder.WriteString("    network: tcp\n")

@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"net"
 	"os"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -29,7 +30,7 @@ func sendSMTPMail(cfg Config, to string, subject string, body string) error {
 		port = 587
 	}
 	encryption := normalizeSMTPEncryption(cfg.SMTPEncryption)
-	address := fmt.Sprintf("%s:%d", host, port)
+	address := net.JoinHostPort(host, strconv.Itoa(port))
 
 	var conn net.Conn
 	var err error

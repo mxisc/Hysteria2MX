@@ -1182,8 +1182,8 @@ func (s *hysteriaService) cachedServiceStatus(ctx context.Context, node nodeReco
 		}
 	}
 
-	agent, err := s.getAgentRecordByNodeID(ctx, node.ID)
-	if err != nil || agent == nil {
+	agentRecord, err := s.getAgentRecordByNodeID(ctx, node.ID)
+	if err != nil || agentRecord == nil {
 		return map[string]any{
 			"command":  "agent:status",
 			"output":   "节点尚未部署 Agent，请先执行安装流程",
@@ -1191,9 +1191,21 @@ func (s *hysteriaService) cachedServiceStatus(ctx context.Context, node nodeReco
 		}
 	}
 
+	agent := s.agents.presentAgent(agentRecord)
 	agentStatus := toString(agent["status"])
+	requiresXray := nodeHasVlessReality(node)
 	serviceStatus := toString(agent["last_service_status"])
 	message := strings.TrimSpace(toString(agent["last_service_message"]))
+	if requiresXray && !protocolModeHasHysteria2(node.ProtocolMode) {
+		if xrayStatus := toString(agent["xray_service_status"]); xrayStatus != "" {
+			serviceStatus = xrayStatus
+			message = strings.TrimSpace(toString(agent["xray_service_message"]))
+		}
+	} else if requiresXray {
+		if xrayStatus := toString(agent["xray_service_status"]); xrayStatus != "" && xrayStatus != "running" {
+			message = strings.TrimSpace(message + "\nXray 状态：" + xrayStatus + "\n" + toString(agent["xray_service_message"]))
+		}
+	}
 	if message == "" {
 		if agentStatus == agentStatusOnline {
 			message = "Agent 已在线，但尚未回传详细状态"
@@ -1207,6 +1219,9 @@ func (s *hysteriaService) cachedServiceStatus(ctx context.Context, node nodeReco
 	exitCode := 1
 	if agentStatus == agentStatusOnline && serviceStatus == "running" {
 		exitCode = 0
+		if requiresXray && toString(agent["xray_service_status"]) != "running" {
+			exitCode = 1
+		}
 	}
 
 	return map[string]any{
@@ -2209,18 +2224,29 @@ func (s *hysteriaService) isNodeAvailableForSubscription(ctx context.Context, no
 }
 
 func (s *hysteriaService) queueLocalAuthRefresh(ctx context.Context, node nodeRecord, kickClients []string) {
-	if !s.usesLocalNodeAuth(node) || s.agents == nil {
+	if !s.shouldUseAgent(node) || s.agents == nil {
 		return
 	}
-	payload, err := s.buildLocalAuthTaskPayload(ctx, node)
-	if err == nil {
-		_, _ = s.agents.enqueueTask(ctx, node.ID, opcodeSyncLocalAuth, payload, 0, 300)
+	if nodeHasHysteria2(node) {
+		payload, err := s.buildLocalAuthTaskPayload(ctx, node)
+		if err == nil {
+			_, _ = s.agents.enqueueTask(ctx, node.ID, opcodeSyncLocalAuth, payload, 0, 300)
+		}
+		kickClients = uniqueTrimmedStrings(kickClients)
+		if len(kickClients) > 0 {
+			_, _ = s.agents.enqueueTask(ctx, node.ID, opcodeKickClients, map[string]any{"clients": kickClients}, 0, 180)
+		}
 	}
-	kickClients = uniqueTrimmedStrings(kickClients)
-	if len(kickClients) == 0 {
-		return
+	if nodeHasVlessReality(node) && s.agentSupportsXray(ctx, node.ID) {
+		users, err := s.listUsers(ctx, node.ID)
+		if err == nil {
+			if xrayConfig, cfgErr := buildXrayRealityConfig(node, users); cfgErr == nil {
+				_, _ = s.agents.enqueueTask(ctx, node.ID, opcodeApplyXrayConfig, map[string]any{
+					"xray_config_base64": base64.StdEncoding.EncodeToString([]byte(xrayConfig)),
+				}, 0, 300)
+			}
+		}
 	}
-	_, _ = s.agents.enqueueTask(ctx, node.ID, opcodeKickClients, map[string]any{"clients": kickClients}, 0, 180)
 }
 
 func (s *hysteriaService) enforceRealtimeTrafficQuota(ctx context.Context, nodeID int64, payload map[string]any) error {
@@ -2441,7 +2467,7 @@ func (s *hysteriaService) install(ctx context.Context, apiBaseURL string, nodeID
 		tlsResult["output"] = s.humanizeNodeInstallOutput(joinInstallOutputs(preflightOutput, toString(tlsResult["output"])))
 		return tlsResult, nil
 	}
-	deployResult, err := s.deployConfig(ctx, apiBaseURL, node.ID)
+	deployResult, err := s.deployHysteriaConfigOverSSH(ctx, *node, apiBaseURL)
 	if err != nil {
 		return nil, err
 	}
@@ -2449,13 +2475,27 @@ func (s *hysteriaService) install(ctx context.Context, apiBaseURL string, nodeID
 		deployResult["output"] = s.humanizeNodeInstallOutput(joinInstallOutputs(preflightOutput, toString(deployResult["output"])))
 		return deployResult, nil
 	}
-	restartResult, err := s.runSSHServiceAction(*node, "restart")
+	restartResult, err := s.runSSHServiceActionForUnits(*node, "restart", []string{defaultString(node.ServiceName, "hysteria-server")})
 	if err != nil {
 		return nil, err
 	}
 	if intValue(restartResult["exitCode"]) != 0 {
 		restartResult["output"] = s.humanizeNodeInstallOutput(joinInstallOutputs(preflightOutput, toString(restartResult["output"])))
 		return restartResult, nil
+	}
+	if nodeHasVlessReality(*node) {
+		xrayResult, xrayErr := s.installXrayRuntime(ctx, *node, apiBaseURL)
+		if xrayErr != nil {
+			return nil, xrayErr
+		}
+		if intValue(xrayResult["exitCode"]) != 0 {
+			xrayResult["output"] = s.humanizeNodeInstallOutput(joinInstallOutputs(preflightOutput, toString(xrayResult["output"])))
+			return xrayResult, nil
+		}
+		restartResult["output"] = joinInstallOutputs(toString(restartResult["output"]), toString(xrayResult["output"]))
+	} else {
+		cleanupCmd := buildPrivilegedRemoteCommand(*node, s.buildXrayCleanupCommand(*node), "当前账号缺少可用的提权能力，无法清理旧 Xray 运行时")
+		_, _ = s.remote.run(*node, cleanupCmd, "ssh/cleanup-xray")
 	}
 	if s.shouldUseAgent(*node) {
 		agentResult, err := s.deployAgentBootstrap(ctx, *node, apiBaseURL)
@@ -2466,38 +2506,12 @@ func (s *hysteriaService) install(ctx context.Context, apiBaseURL string, nodeID
 			agentResult["output"] = s.humanizeNodeInstallOutput(joinInstallOutputs(preflightOutput, toString(agentResult["output"])))
 			return agentResult, nil
 		}
-		if nodeHasVlessReality(*node) {
-			xrayResult, err := s.installXrayRuntime(ctx, *node, apiBaseURL)
-			if err != nil {
-				return nil, err
-			}
-			if intValue(xrayResult["exitCode"]) != 0 {
-				xrayResult["output"] = s.humanizeNodeInstallOutput(joinInstallOutputs(preflightOutput, toString(xrayResult["output"])))
-				return xrayResult, nil
-			}
-			return map[string]any{
-				"command":  "ssh/bootstrap-agent",
-				"output":   joinInstallOutputs(preflightOutput, toString(restartResult["output"]), toString(agentResult["output"]), toString(xrayResult["output"])),
-				"exitCode": 0,
-			}, nil
-		}
+		s.queueLocalAuthRefresh(ctx, *node, nil)
 		return map[string]any{
 			"command":  "ssh/bootstrap-agent",
 			"output":   joinInstallOutputs(preflightOutput, toString(restartResult["output"]), toString(agentResult["output"])),
 			"exitCode": 0,
 		}, nil
-	}
-	if nodeHasVlessReality(*node) {
-		xrayResult, err := s.installXrayRuntime(ctx, *node, apiBaseURL)
-		if err != nil {
-			return nil, err
-		}
-		if intValue(xrayResult["exitCode"]) != 0 {
-			xrayResult["output"] = s.humanizeNodeInstallOutput(joinInstallOutputs(preflightOutput, toString(xrayResult["output"])))
-			return xrayResult, nil
-		}
-		restartResult["output"] = joinInstallOutputs(preflightOutput, toString(restartResult["output"]), toString(xrayResult["output"]))
-		return restartResult, nil
 	}
 	restartResult["output"] = joinInstallOutputs(preflightOutput, toString(restartResult["output"]))
 	return restartResult, nil
@@ -2508,7 +2522,8 @@ const xrayInstallScript = `bash -c "$(curl -fsSL https://github.com/XTLS/Xray-in
 
 // installXrayRuntime installs Xray-core over SSH and writes the generated REALITY config.
 func (s *hysteriaService) installXrayRuntime(ctx context.Context, node nodeRecord, apiBaseURL string) (map[string]any, error) {
-	installResult, err := s.remote.run(node, xrayInstallScript, "ssh/install-xray")
+	installCmd := buildPrivilegedRemoteCommand(node, xrayInstallScript, "当前账号缺少可用的提权能力，无法安装 Xray 服务")
+	installResult, err := s.remote.run(node, installCmd, "ssh/install-xray")
 	if err != nil {
 		return nil, err
 	}
@@ -2522,8 +2537,9 @@ func (s *hysteriaService) installXrayRuntime(ctx context.Context, node nodeRecor
 	configBase64 := toString(payload["xray_config_base64"])
 	serviceName := defaultString(node.VlessServiceName, defaultVlessServiceName)
 	configPath := defaultString(node.VlessConfigPath, defaultVlessConfigPath)
-	command := fmt.Sprintf("mkdir -p $(dirname %s) && echo %s | base64 -d > %s && (chown xray:xray %s 2>/dev/null || true) && chmod 600 %s && (systemctl enable %s >/dev/null 2>&1 || true) && systemctl restart %s",
+	rawScript := fmt.Sprintf("mkdir -p $(dirname %s) && echo %s | base64 -d > %s && (chown xray:xray %s 2>/dev/null || true) && chmod 600 %s && (systemctl enable %s >/dev/null 2>&1 || true) && systemctl restart %s",
 		shellQuote(configPath), shellQuote(configBase64), shellQuote(configPath), shellQuote(configPath), shellQuote(configPath), shellQuote(serviceName), shellQuote(serviceName))
+	command := buildPrivilegedRemoteCommand(node, rawScript, "当前账号缺少可用的提权能力，无法写入或启动 Xray 服务")
 	return s.remote.run(node, command, "ssh/deploy-xray")
 }
 
@@ -2540,6 +2556,9 @@ func (s *hysteriaService) installVlessOnlyOverSSH(ctx context.Context, node node
 		}
 		preflightOutput = strings.TrimSpace(toString(dependencyResult["output"]))
 	}
+	cleanupCmd := buildPrivilegedRemoteCommand(node, s.buildHysteriaCleanupCommand(node), "当前账号缺少可用的提权能力，无法清理旧 Hysteria2 运行时")
+	_, _ = s.remote.run(node, cleanupCmd, "ssh/cleanup-hysteria")
+
 	result, err := s.installXrayRuntime(ctx, node, apiBaseURL)
 	if err != nil {
 		return nil, err
@@ -2559,6 +2578,7 @@ func (s *hysteriaService) installVlessOnlyOverSSH(ctx context.Context, node node
 			agentResult["output"] = s.humanizeNodeInstallOutput(joinInstallOutputs(outputs...))
 			return agentResult, nil
 		}
+		s.queueLocalAuthRefresh(ctx, node, nil)
 	}
 	return map[string]any{
 		"command":  "ssh/install-vless",
@@ -2578,8 +2598,11 @@ func (s *hysteriaService) ensureNodeInstallDependencies(node nodeRecord) (map[st
 
 func (s *hysteriaService) requiredNodeInstallPackages(node nodeRecord) []string {
 	packages := []string{"curl"}
-	if normalizeTLSMode(node.TLSMode) == "self_signed" {
+	if nodeHasHysteria2(node) && normalizeTLSMode(node.TLSMode) == "self_signed" {
 		packages = append(packages, "openssl")
+	}
+	if nodeHasVlessReality(node) {
+		packages = append(packages, "unzip")
 	}
 	unique := make(map[string]struct{}, len(packages))
 	result := make([]string, 0, len(packages))
@@ -2697,10 +2720,8 @@ func (s *hysteriaService) uninstall(ctx context.Context, nodeID int64) (map[stri
 	if s.agents != nil {
 		s.agents.markAgentOfflineByNodeID(ctx, node.ID, "节点执行了卸载流程")
 	}
-	if normalizeDeployMode(node.DeployMode) != "ssh" {
-		return nil, errors.New("节点 Agent 当前离线，无法远程卸载；请等待 Agent 恢复在线后重试")
-	}
-	return s.remote.run(*node, runtimeCommand+" && "+selfUninstallCommand, "")
+	fallbackCmd := buildPrivilegedRemoteCommand(*node, runtimeCommand+" && "+selfUninstallCommand, "当前账号缺少可用的提权能力，无法卸载节点服务")
+	return s.remote.run(*node, fallbackCmd, "")
 }
 
 func (s *hysteriaService) deployConfig(ctx context.Context, apiBaseURL string, nodeID int64) (map[string]any, error) {
@@ -2804,6 +2825,15 @@ func (s *hysteriaService) logs(ctx context.Context, nodeID int64, source string)
 		serviceName := defaultString(node.VlessServiceName, defaultVlessServiceName)
 		return s.remote.run(*node, fmt.Sprintf("journalctl -u %s -n 50 --no-pager 2>/dev/null || echo \"Xray 日志不可用，请确认 xray 服务已安装并运行\"", shellQuote(serviceName)), "")
 	}
+	if !nodeHasHysteria2(*node) && nodeHasVlessReality(*node) {
+		serviceName := defaultString(node.VlessServiceName, defaultVlessServiceName)
+		return s.remote.run(*node, fmt.Sprintf("journalctl -u %s -n 50 --no-pager 2>/dev/null || echo \"Xray 日志不可用，请确认 xray 服务已安装并运行\"", shellQuote(serviceName)), "")
+	}
+	if nodeHasHysteria2(*node) && nodeHasVlessReality(*node) {
+		serviceName := defaultString(node.VlessServiceName, defaultVlessServiceName)
+		cmd := fmt.Sprintf("echo '[Hysteria2]'; tail -n 30 /var/log/mxinhy-agent/hysteria.log 2>/dev/null || echo 'Hysteria2 日志尚未生成'; echo ''; echo '[Xray / VLESS]'; journalctl -u %s -n 30 --no-pager 2>/dev/null || echo 'Xray 日志不可用'", shellQuote(serviceName))
+		return s.remote.run(*node, cmd, "")
+	}
 	return s.remote.run(*node, `tail -n 50 /var/log/mxinhy-agent/hysteria.log 2>/dev/null || echo "节点日志文件尚未生成，请先通过 Agent 重新下发配置或重启服务以启用文件日志"`, "")
 }
 
@@ -2834,25 +2864,17 @@ func (s *hysteriaService) syncTrafficUsage(ctx context.Context, clear bool, node
 			if err != nil {
 				return nil, err
 			}
-		}
-		if nodeHasVlessReality(*node) {
+		} else if nodeHasVlessReality(*node) {
 			xrayResult, xrayErr := s.runAgentTask(ctx, *node, opcodeFetchXrayStats, map[string]any{"reset": clear}, 30)
 			if xrayErr != nil {
-				if !protocolModeHasHysteria2(node.ProtocolMode) {
-					return nil, xrayErr
-				}
-			} else if intValue(xrayResult["exitCode"]) != 0 {
-				if !protocolModeHasHysteria2(node.ProtocolMode) {
-					return xrayResult, nil
-				}
-			} else {
-				xrayResult, err = s.applyTrafficUsagePayload(ctx, *node, mapValue(mapValue(xrayResult["payload"])["users"]), xrayResult)
-				if err != nil {
-					return nil, err
-				}
-				if result == nil {
-					result = xrayResult
-				}
+				return nil, xrayErr
+			}
+			if intValue(xrayResult["exitCode"]) != 0 {
+				return xrayResult, nil
+			}
+			result, err = s.applyTrafficUsagePayload(ctx, *node, mapValue(mapValue(xrayResult["payload"])["users"]), xrayResult)
+			if err != nil {
+				return nil, err
 			}
 		}
 	} else {
@@ -2962,11 +2984,33 @@ func (s *hysteriaService) getLatestTrafficSnapshotTotals(ctx context.Context, no
 }
 
 func (s *hysteriaService) runSSHServiceAction(node nodeRecord, action string) (map[string]any, error) {
-	command := fmt.Sprintf("systemctl %s %s", action, shellQuote(node.ServiceName))
-	if action == "status" {
-		command = fmt.Sprintf("systemctl status %s --no-pager", shellQuote(node.ServiceName))
+	units := make([]string, 0, 2)
+	if nodeHasHysteria2(node) {
+		units = append(units, defaultString(node.ServiceName, "hysteria-server"))
 	}
-	return s.remote.run(node, command, "")
+	if nodeHasVlessReality(node) {
+		units = append(units, defaultString(node.VlessServiceName, defaultVlessServiceName))
+	}
+	if len(units) == 0 {
+		units = append(units, defaultString(node.ServiceName, "hysteria-server"))
+	}
+	return s.runSSHServiceActionForUnits(node, action, units)
+}
+
+func (s *hysteriaService) runSSHServiceActionForUnits(node nodeRecord, action string, units []string) (map[string]any, error) {
+	parts := make([]string, 0, len(units))
+	for _, unit := range units {
+		if action == "status" {
+			parts = append(parts, fmt.Sprintf("systemctl status %s --no-pager", shellQuote(unit)))
+		} else {
+			parts = append(parts, fmt.Sprintf("systemctl %s %s", action, shellQuote(unit)))
+		}
+	}
+	script := strings.Join(parts, " && ")
+	if action != "status" {
+		script = buildPrivilegedRemoteCommand(node, script, "当前账号缺少可用的提权能力，无法控制节点服务")
+	}
+	return s.remote.run(node, script, "")
 }
 
 func (s *hysteriaService) buildAgentStatusResult(ctx context.Context, node nodeRecord) map[string]any {
@@ -3077,6 +3121,17 @@ func (s *hysteriaService) queueConfigDeploy(ctx context.Context, apiBaseURL stri
 	return s.deployConfig(ctx, apiBaseURL, nodeID)
 }
 
+func (s *hysteriaService) deployHysteriaConfigOverSSH(ctx context.Context, node nodeRecord, apiBaseURL string) (map[string]any, error) {
+	payload, err := s.buildConfigTaskPayload(ctx, node, apiBaseURL)
+	if err != nil {
+		return nil, err
+	}
+	script := fmt.Sprintf("mkdir -p $(dirname %s) && echo %s | base64 -d > %s",
+		shellQuote(node.ConfigPath), shellQuote(toString(payload["config_base64"])), shellQuote(node.ConfigPath))
+	command := buildPrivilegedRemoteCommand(node, script, "当前账号缺少可用的提权能力，无法写入 Hysteria2 配置")
+	return s.remote.run(node, command, "")
+}
+
 func (s *hysteriaService) deployConfigOverSSH(ctx context.Context, node nodeRecord, apiBaseURL string) (map[string]any, error) {
 	payload, err := s.buildConfigTaskPayload(ctx, node, apiBaseURL)
 	if err != nil {
@@ -3084,7 +3139,7 @@ func (s *hysteriaService) deployConfigOverSSH(ctx context.Context, node nodeReco
 	}
 	commands := make([]string, 0, 2)
 	if protocolModeHasHysteria2(node.ProtocolMode) {
-		commands = append(commands, fmt.Sprintf("mkdir -p $(dirname %s) && echo %s | base64 -d | tee %s >/dev/null",
+		commands = append(commands, fmt.Sprintf("mkdir -p $(dirname %s) && echo %s | base64 -d > %s",
 			shellQuote(node.ConfigPath), shellQuote(toString(payload["config_base64"])), shellQuote(node.ConfigPath)))
 	}
 	if nodeHasVlessReality(node) {
@@ -3096,7 +3151,8 @@ func (s *hysteriaService) deployConfigOverSSH(ctx context.Context, node nodeReco
 	if len(commands) == 0 {
 		return map[string]any{"command": "", "output": "该节点没有需要下发的运行时配置", "exitCode": 0}, nil
 	}
-	return s.remote.run(node, strings.Join(commands, " && "), "")
+	command := buildPrivilegedRemoteCommand(node, strings.Join(commands, " && "), "当前账号缺少可用的提权能力，无法写入或重启节点服务")
+	return s.remote.run(node, command, "")
 }
 
 func (s *hysteriaService) prepareTLSAssets(ctx context.Context, node nodeRecord) (map[string]any, error) {
@@ -3277,36 +3333,54 @@ func (s *hysteriaService) buildAgentUpgradeInstruction(record map[string]any, pa
 	}
 }
 
+func (s *hysteriaService) buildHysteriaCleanupCommand(node nodeRecord) string {
+	serviceName := defaultString(node.ServiceName, "hysteria-server")
+	commands := []string{
+		"systemctl stop " + shellQuote(serviceName) + " >/dev/null 2>&1 || true",
+		"systemctl disable " + shellQuote(serviceName) + " >/dev/null 2>&1 || true",
+		"bash <(curl -fsSL https://get.hy2.sh/) --remove >/dev/null 2>&1 || true",
+		"rm -f " + shellQuote(defaultString(node.ConfigPath, "/etc/hysteria/config.yaml")),
+		"rm -f " + shellQuote("/etc/systemd/system/"+serviceName+".service.d/mxinhy-logging.conf"),
+		"rm -f /var/log/mxinhy-agent/hysteria.log",
+		"if command -v nft >/dev/null 2>&1; then nft delete table inet mxinhy_hop 2>/dev/null || true; fi",
+		"for tool in iptables ip6tables; do if command -v $tool >/dev/null 2>&1; then while $tool -t nat -D PREROUTING -j MXINHY_HOP 2>/dev/null; do :; done; $tool -t nat -F MXINHY_HOP 2>/dev/null || true; $tool -t nat -X MXINHY_HOP 2>/dev/null || true; fi; done",
+		"rm -f /etc/sysctl.d/99-mxinhy-udp-buffer.conf",
+		"systemctl daemon-reload >/dev/null 2>&1 || true",
+	}
+	if normalizeTLSMode(node.TLSMode) == "self_signed" {
+		commands = append(commands,
+			"rm -f "+shellQuote(node.TLSCertPath),
+			"rm -f "+shellQuote(node.TLSKeyPath),
+		)
+	}
+	return strings.Join(commands, "; ")
+}
+
+func (s *hysteriaService) buildXrayCleanupCommand(node nodeRecord) string {
+	serviceName := defaultString(node.VlessServiceName, defaultVlessServiceName)
+	commands := []string{
+		"systemctl stop " + shellQuote(serviceName) + " >/dev/null 2>&1 || true",
+		"systemctl disable " + shellQuote(serviceName) + " >/dev/null 2>&1 || true",
+		"rm -f " + shellQuote("/etc/systemd/system/"+serviceName+".service"),
+		"rm -f " + shellQuote("/etc/systemd/system/"+serviceName+".service.d/mxinhy-logging.conf"),
+		"rm -f " + shellQuote(defaultString(node.VlessConfigPath, defaultVlessConfigPath)),
+		"rm -f /usr/local/bin/xray",
+		"rm -rf /usr/local/share/xray",
+		"rm -f /var/log/mxinhy-agent/xray.log",
+		"systemctl daemon-reload >/dev/null 2>&1 || true",
+	}
+	return strings.Join(commands, "; ")
+}
+
 // buildRuntimeUninstallCommand removes the protocol runtimes (Hysteria2 and/or Xray)
 // but keeps the agent alive so it can still report the task result.
 func (s *hysteriaService) buildRuntimeUninstallCommand(node nodeRecord) string {
 	commands := []string{"set -e"}
 	if protocolModeHasHysteria2(node.ProtocolMode) {
-		serviceName := defaultString(node.ServiceName, "hysteria-server")
-		commands = append(commands,
-			"systemctl stop "+shellQuote(serviceName)+" >/dev/null 2>&1 || true",
-			"systemctl disable "+shellQuote(serviceName)+" >/dev/null 2>&1 || true",
-			"bash <(curl -fsSL https://get.hy2.sh/) --remove >/dev/null 2>&1 || true",
-			"rm -f "+shellQuote(defaultString(node.ConfigPath, "/etc/hysteria/config.yaml")),
-		)
-		if normalizeTLSMode(node.TLSMode) == "self_signed" {
-			commands = append(commands,
-				"rm -f "+shellQuote(node.TLSCertPath),
-				"rm -f "+shellQuote(node.TLSKeyPath),
-			)
-		}
+		commands = append(commands, s.buildHysteriaCleanupCommand(node))
 	}
 	if nodeHasVlessReality(node) {
-		serviceName := defaultString(node.VlessServiceName, defaultVlessServiceName)
-		commands = append(commands,
-			"systemctl stop "+shellQuote(serviceName)+" >/dev/null 2>&1 || true",
-			"systemctl disable "+shellQuote(serviceName)+" >/dev/null 2>&1 || true",
-			"rm -f "+shellQuote("/etc/systemd/system/"+serviceName+".service"),
-			"rm -f "+shellQuote(defaultString(node.VlessConfigPath, defaultVlessConfigPath)),
-			"rm -f /usr/local/bin/xray",
-			"rm -rf /usr/local/share/xray",
-			"systemctl daemon-reload >/dev/null 2>&1 || true",
-		)
+		commands = append(commands, s.buildXrayCleanupCommand(node))
 	}
 	return strings.Join(commands, " && ")
 }

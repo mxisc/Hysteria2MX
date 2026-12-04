@@ -115,9 +115,34 @@ func (c *cpuController) next(usage float64) (float64, bool) {
 }
 
 type cpuGuardState struct {
-	Service  string  `json:"service"`
-	Baseline float64 `json:"baseline"` // systemd percentage of one core; zero = unlimited
-	Quota    float64 `json:"quota"`    // whole-machine percentage; zero = baseline
+	Service   string             `json:"service"`
+	Services  []string           `json:"services,omitempty"`
+	Baseline  float64            `json:"baseline"` // systemd percentage of one core; zero = unlimited
+	Baselines map[string]float64 `json:"baselines,omitempty"`
+	Quota     float64            `json:"quota"` // whole-machine percentage; zero = baseline
+}
+
+func (s cpuGuardState) units() []string {
+	if len(s.Services) > 0 {
+		return s.Services
+	}
+	if strings.TrimSpace(s.Service) != "" {
+		return []string{s.Service}
+	}
+	return nil
+}
+
+func (s cpuGuardState) sameUnits(target []string) bool {
+	current := s.units()
+	if len(current) != len(target) {
+		return false
+	}
+	for i := range current {
+		if current[i] != target[i] {
+			return false
+		}
+	}
+	return true
 }
 
 func guardCommand(args ...string) (string, error) {
@@ -162,19 +187,44 @@ func saveGuardState(path string, s cpuGuardState) error {
 }
 
 func applyGuardQuota(s cpuGuardState, cores int) error {
-	q := s.Baseline
-	if s.Quota > 0 {
-		q = s.Quota * float64(cores)
-		if s.Baseline > 0 && q > s.Baseline {
-			q = s.Baseline
+	units := s.units()
+	if len(units) == 0 {
+		return nil
+	}
+	count := float64(len(units))
+	var firstErr error
+	for _, unit := range units {
+		base := s.Baseline
+		if s.Baselines != nil {
+			if b, ok := s.Baselines[unit]; ok {
+				base = b
+			}
+		}
+		q := base
+		if s.Quota > 0 {
+			q = (s.Quota * float64(cores)) / count
+			if base > 0 && q > base {
+				q = base
+			}
+		}
+		value := "CPUQuota="
+		if q > 0 {
+			value = fmt.Sprintf("CPUQuota=%.2f%%", q)
+		}
+		if _, e := runGuardCommand("set-property", "--runtime", unit, value); e != nil && firstErr == nil {
+			firstErr = e
 		}
 	}
-	value := "CPUQuota="
-	if q > 0 {
-		value = fmt.Sprintf("CPUQuota=%.2f%%", q)
+	return firstErr
+}
+
+func (a *agent) restartCPUProtection() error {
+	if a.cpuGuardCancel != nil {
+		a.cpuGuardCancel()
+		<-a.cpuGuardDone
+		a.cpuGuardCancel = nil
 	}
-	_, e := runGuardCommand("set-property", "--runtime", s.Service, value)
-	return e
+	return a.startCPUProtection()
 }
 
 func (a *agent) startCPUProtection() error {
@@ -188,8 +238,9 @@ func (a *agent) startCPUProtection() error {
 	if e != nil {
 		return e
 	}
+	units := a.serviceUnits()
 	path := "/run/mxinhy-agent/cpu-protection.json"
-	state := cpuGuardState{Service: a.cfg.ServiceName}
+	state := cpuGuardState{Service: units[0], Services: units, Baselines: map[string]float64{}}
 	b, e := os.ReadFile(path)
 	saved := e == nil
 	if e != nil && !os.IsNotExist(e) {
@@ -199,8 +250,17 @@ func (a *agent) startCPUProtection() error {
 		if e = json.Unmarshal(b, &state); e != nil {
 			return e
 		}
-		if state.Service != a.cfg.ServiceName {
-			return fmt.Errorf("CPU protection state belongs to another service")
+		if !state.sameUnits(units) {
+			if !cfg.Enabled {
+				state.Quota = 0
+				_ = applyGuardQuota(state, 1)
+				return os.Remove(path)
+			}
+			// Protocol mode changed while CPU protection was active: reset baseline cleanly.
+			state.Quota = 0
+			_ = applyGuardQuota(state, 1)
+			saved = false
+			state = cpuGuardState{Service: units[0], Services: units, Baselines: map[string]float64{}}
 		}
 	}
 	if !cfg.Enabled {
@@ -214,10 +274,15 @@ func (a *agent) startCPUProtection() error {
 		return nil
 	}
 	if !saved {
-		state.Baseline, e = baselineQuota(state.Service)
-		if e != nil {
-			return e
+		state.Baselines = make(map[string]float64, len(units))
+		for _, unit := range units {
+			base, baseErr := baselineQuota(unit)
+			if baseErr != nil {
+				return baseErr
+			}
+			state.Baselines[unit] = base
 		}
+		state.Baseline = state.Baselines[units[0]]
 		if e = saveGuardState(path, state); e != nil {
 			return e
 		}

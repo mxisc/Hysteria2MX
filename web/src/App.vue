@@ -1,4 +1,4 @@
-﻿<script setup lang="ts">
+<script setup lang="ts">
 import { formatLogText } from './logText'
 import NodeMonitor from './components/NodeMonitor.vue'
 import NodeLossCompensation from './components/NodeLossCompensation.vue'
@@ -23,6 +23,7 @@ import {
   fetchNotificationSettings,
   fetchNodes,
   fetchNodeSecret,
+  generateRealityKeyPair,
   probeRealityTarget,
   fetchOnlineClientPage,
   createNodeWithInstall,
@@ -40,6 +41,7 @@ import {
   fetchUserSubscriptionInfo,
   fetchUserTrafficStats,
   fetchTrafficHistory,
+  installHysteria,
   performServiceAction,
   refreshUserSubscription,
   saveNodeConfig,
@@ -389,7 +391,7 @@ async function revealNodeObfs(){
 }
 function nodeSecretSaved(field:string):boolean{return Boolean(nodes.value.find(n=>n.id===editingNodeId.value)?.[`${field}_saved` as keyof HysteriaNodeConfig])}
 async function togglePasswordVisibility(key: string): Promise<void> {
- const fields:Record<string,string>={nodeSsh:'ssh_password',nodeSudo:'sudo_password',nodeTrafficSecret:'traffic_stats_secret'}
+ const fields:Record<string,string>={nodeSsh:'ssh_password',nodeSudo:'sudo_password',nodeTrafficSecret:'traffic_stats_secret',nodeRealityPrivateKey:'reality_private_key'}
  const field=fields[key]
  if(field && !isPasswordVisible(key) && editingNodeId.value && nodeSecretSaved(field) && !(nodeForm.value as any)[field]){
   if(nodeSecretLoading.value[key])return
@@ -747,6 +749,7 @@ const auditActionLabelMap: Record<string, string> = {
   'node.create': '创建节点',
   'node.create_install': '创建并安装节点',
   'node.delete': '删除节点',
+  'node.reality_keypair': '生成 REALITY 密钥对',
   'node.update': '更新节点',
   'notification_settings.test': '测试邮件通知',
   'notification_settings.update': '更新邮件通知配置',
@@ -779,9 +782,12 @@ const selectedLogNodeUsesAgent = computed(() => {
   const node = selectedLogNode.value
   return Boolean(node && node.manage_mode === 'agent' && node.agent_enabled && node.agent)
 })
-const selectedLogNodeUsesXray = computed(() => {
-  const node = selectedLogNode.value
-  return Boolean(node && (node.protocol_mode === 'vless_reality' || node.protocol_mode === 'dual'))
+const selectedLogHeading = computed(() => {
+  if (selectedLogSource.value === 'agent') return 'Agent 运行日志'
+  const mode = selectedLogNode.value?.protocol_mode ?? 'hysteria2'
+  if (mode === 'vless_reality') return 'VLESS (Xray) 运行日志'
+  if (mode === 'dual') return '双协议运行日志（Hysteria2 + Xray）'
+  return 'Hysteria 运行日志'
 })
 const realtimeLogRefreshEnabled = computed(() => auditLogRefreshMode.value === 'auto' && (activeLogTab.value === 'audit' || selectedLogNodeUsesAgent.value))
 const totalNodeCount = computed(() => panel.value.metrics.nodeCount)
@@ -873,6 +879,25 @@ const protocolHasHysteria = computed(() => nodeForm.value.protocol_mode !== 'vle
 const protocolHasVless = computed(() => nodeForm.value.protocol_mode !== 'hysteria2')
 const realityProbeResult = ref<RealityProbeResult | null>(null)
 const realityProbeBusy = ref(false)
+const realityKeyBusy = ref(false)
+
+async function handleGenerateRealityKeyPair() {
+  if (realityKeyBusy.value) return
+  realityKeyBusy.value = true
+  try {
+    const pair = await generateRealityKeyPair()
+    nodeForm.value.reality_private_key = pair.private_key
+    nodeForm.value.reality_public_key = pair.public_key
+    if (!nodeForm.value.reality_short_ids.trim()) {
+      nodeForm.value.reality_short_ids = pair.short_id
+    }
+    showToast('已生成新的 REALITY 密钥对', 'success')
+  } catch (error) {
+    showToast(error instanceof Error ? error.message : 'REALITY 密钥对生成失败', 'error')
+  } finally {
+    realityKeyBusy.value = false
+  }
+}
 
 async function handleProbeReality() {
   if (realityProbeBusy.value) return
@@ -1989,6 +2014,10 @@ async function handleSaveNode() {
 
   nodeSaveLocked.value = true
   const isEditing = Boolean(editingNodeId.value)
+  const previousProtocolMode = isEditing
+    ? (nodes.value.find((item) => item.id === editingNodeId.value)?.protocol_mode ?? 'hysteria2')
+    : null
+  const protocolChanged = Boolean(isEditing && previousProtocolMode && previousProtocolMode !== nodeForm.value.protocol_mode)
   try {
     const node = await withBusyAction('node-save', async () => {
       if (nodeForm.value.deploy_mode === 'ssh' && nodeForm.value.ssh_auth_type === 'key' && nodePrivateKeyFile.value) {
@@ -2004,8 +2033,11 @@ async function handleSaveNode() {
       if (isEditing) {
         const savedNode = await saveNodeConfig(nodeForm.value, editingNodeId.value)
         nodeForm.value = mapNodeToForm(savedNode)
-        const deployResult = await deployHysteriaConfig(savedNode.id)
-        operationOutput.value = deployResult
+        if (protocolChanged) {
+          operationOutput.value = await installHysteria(savedNode.id)
+        } else {
+          operationOutput.value = await deployHysteriaConfig(savedNode.id)
+        }
         return savedNode
       } else {
         const createResult = await createNodeWithInstall(nodeForm.value)
@@ -2013,7 +2045,7 @@ async function handleSaveNode() {
         operationOutput.value = createResult.install
         return createResult.node
       }
-    }, isEditing ? '节点已保存，配置已加入 Agent 异步同步队列' : '节点已创建并自动执行安装流程')
+    }, protocolChanged ? '节点协议已切换并完成运行时同步与旧服务清理' : (isEditing ? '节点已保存，配置已加入 Agent 异步同步队列' : '节点已创建并自动执行安装流程'))
 
     nodeRuntimeStatuses.value[node.id] = 'degraded'
     await refreshNodeRuntimeStatuses()
@@ -2171,7 +2203,7 @@ async function handleRefreshLogs() {
 }
 
 async function handleLogSourceChange(source: NodeLogSource) {
-  if (source === selectedLogSource.value || (source === 'agent' && !selectedLogNodeUsesAgent.value) || (source === 'xray' && !selectedLogNodeUsesXray.value)) {
+  if (source === selectedLogSource.value || (source === 'agent' && !selectedLogNodeUsesAgent.value)) {
     return
   }
   selectedLogSource.value = source
@@ -3003,8 +3035,10 @@ async function handleSendTestNotification() {
                 {{ resolveNodeProtocolLabel(node) }}
                 ·
                 {{ node.protocol_mode === 'vless_reality' ? (node.reality_server_names || '未设置伪装域名') : (node.domain || '未设置域名') }}
-                ·
-                {{ node.tls_mode === 'self_signed' ? '自签证书' : 'ACME' }}
+                <template v-if="node.protocol_mode !== 'vless_reality'">
+                  ·
+                  {{ node.tls_mode === 'self_signed' ? '自签证书' : 'ACME' }}
+                </template>
                 <template v-if="node.manage_mode === 'agent'">
                   ·
                   <span class="user-status" :class="resolveAgentStatusClass(node)">
@@ -3214,7 +3248,7 @@ async function handleSendTestNotification() {
             <div class="section-head section-head-wrap">
               <div>
                 <p class="eyebrow">节点日志</p>
-                <h3>{{ selectedLogSource === 'agent' ? 'Agent 运行日志' : 'Hysteria 运行日志' }}</h3>
+                <h3>{{ selectedLogHeading }}</h3>
               </div>
               <div v-if="hasPermission('logs.view')" class="logs-panel-actions">
                 <select v-model="selectedLogNodeId" class="search-input node-filter-select" @change="handleLogNodeChange">
@@ -3246,14 +3280,7 @@ async function handleSendTestNotification() {
                   >
                     Agent
                   </button>
-                  <button
-                    type="button"
-                    :class="{ active: selectedLogSource === 'xray' }"
-                    :disabled="busyAction !== '' || !selectedLogNodeUsesXray"
-                    @click="handleLogSourceChange('xray')"
-                  >
-                    Xray
-                  </button>                </div>
+                </div>
                 <button class="secondary" :disabled="busyAction !== '' || !selectedLogNodeId || realtimeLogRefreshEnabled" @click="handleRefreshLogs">刷新日志</button>
               </div>
             </div>
@@ -3719,6 +3746,10 @@ async function handleSendTestNotification() {
             <span>服务器地址</span>
             <input v-model="nodeForm.host" type="text" placeholder="1.2.3.4 或 server.example.com" />
           </label>
+          <label v-else-if="protocolHasVless" class="form-field">
+            <span>公网连接地址</span>
+            <input v-model="nodeForm.host" type="text" placeholder="公网 IP 或域名（用于生成 VLESS 订阅）" />
+          </label>
           <label v-if="nodeForm.deploy_mode === 'ssh'" class="form-field">
             <span>SSH 端口</span>
             <input v-model.number="nodeForm.ssh_port" type="number" min="1" />
@@ -3872,15 +3903,49 @@ async function handleSendTestNotification() {
               <span>xver</span>
               <input v-model.number="nodeForm.reality_xver" type="number" min="0" max="2" />
             </label>
+            <label class="form-field password-field">
+              <span>REALITY 私钥</span>
+              <div class="password-control">
+                <input
+                  v-model="nodeForm.reality_private_key"
+                  class="password-input"
+                  :type="isPasswordVisible('nodeRealityPrivateKey') ? 'text' : 'password'"
+                  :placeholder="nodeSecretSaved('reality_private_key') ? '••••••••' : '留空则自动生成'"
+                />
+                <button
+                  class="password-toggle"
+                  :class="{ active: isPasswordVisible('nodeRealityPrivateKey') }"
+                  type="button"
+                  :aria-label="isPasswordVisible('nodeRealityPrivateKey') ? '隐藏私钥' : '显示私钥'"
+                  :title="isPasswordVisible('nodeRealityPrivateKey') ? '隐藏私钥' : '显示私钥'"
+                  @click="togglePasswordVisibility('nodeRealityPrivateKey')"
+                >
+                  <svg v-if="isPasswordVisible('nodeRealityPrivateKey')" viewBox="0 0 24 24" aria-hidden="true">
+                    <path d="M2 12C4.8 7.8 8.2 5.7 12 5.7C15.8 5.7 19.2 7.8 22 12C19.2 16.2 15.8 18.3 12 18.3C8.2 18.3 4.8 16.2 2 12Z" />
+                    <circle cx="12" cy="12" r="2.6" />
+                  </svg>
+                  <svg v-else viewBox="0 0 24 24" aria-hidden="true">
+                    <path d="M2 12C4.8 7.8 8.2 5.7 12 5.7C15.8 5.7 19.2 7.8 22 12C19.2 16.2 15.8 18.3 12 18.3C8.2 18.3 4.8 16.2 2 12Z" />
+                    <circle cx="12" cy="12" r="2.6" />
+                    <path d="M5 4L19 20" />
+                  </svg>
+                </button>
+              </div>
+            </label>
             <label class="form-field">
               <span>公钥（保存后自动推导）</span>
               <input :value="nodeForm.reality_public_key" readonly placeholder="保存后自动生成" />
             </label>
             <div class="form-field">
-              <span>目标可用性探测</span>
-              <button class="secondary" type="button" :disabled="realityProbeBusy" @click="handleProbeReality">
-                {{ realityProbeBusy ? '探测中…' : '探测 TLS1.3 + H2' }}
-              </button>
+              <span>密钥与目标探测</span>
+              <div class="hero-actions">
+                <button class="secondary" type="button" :disabled="realityKeyBusy" @click="handleGenerateRealityKeyPair">
+                  {{ realityKeyBusy ? '生成中…' : '一键生成密钥' }}
+                </button>
+                <button class="secondary" type="button" :disabled="realityProbeBusy" @click="handleProbeReality">
+                  {{ realityProbeBusy ? '探测中…' : '探测 TLS1.3 + H2' }}
+                </button>
+              </div>
               <small v-if="realityProbeResult" class="form-hint">
                 {{ realityProbeResult.message }}（{{ realityProbeResult.tls_version }} / {{ realityProbeResult.rtt_ms }}ms）
               </small>
@@ -3913,6 +3978,7 @@ async function handleSendTestNotification() {
           </div>
 
           <div class="form-grid two-up-grid modal-form-grid advanced-form-grid">
+            <template v-if="protocolHasHysteria">
             <label class="form-field">
               <span>服务名称</span>
               <input v-model="nodeForm.service_name" type="text" placeholder="hysteria-server" />
@@ -3978,6 +4044,7 @@ async function handleSendTestNotification() {
               <span>下行带宽 Mbps</span>
               <input v-model.number="nodeForm.bandwidth_down_mbps" type="number" min="1" />
             </label>
+            </template>
             <template v-if="nodeForm.manage_mode === 'agent'">
               <label class="form-field">
                 <span>上报频率秒</span>
@@ -3992,7 +4059,7 @@ async function handleSendTestNotification() {
                 <input v-model.number="nodeForm.watchdog_interval_seconds" type="number" min="5" max="3600" />
               </label>
             </template>
-            <label class="form-field">
+            <label v-if="protocolHasHysteria" class="form-field">
               <span>UDP 缓冲区</span>
               <select v-model.number="nodeForm.udp_buffer_mb">
                 <option :value="0">系统默认</option>
@@ -4230,17 +4297,3 @@ async function handleSendTestNotification() {
 
 .node-editor .key-upload-panel{background:transparent;border:0;padding:0}.node-editor .key-upload-summary,.node-editor .key-upload-summary-ready{min-height:44px;box-sizing:border-box;background:var(--panel-bg-soft);border:1px solid var(--panel-border);border-radius:11px;padding:6px 10px;box-shadow:none}.node-editor .key-upload-name{font-size:13px;color:var(--text-main);margin:0}.node-editor .key-upload-trigger{background:transparent;border:1px solid var(--panel-border);border-radius:8px;font-size:12px;padding:5px 10px}
 </style>
-
-
-
-
-
-
-
-
-
-
-
-
-
-

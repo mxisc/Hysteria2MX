@@ -128,17 +128,34 @@ func (a *agent) applyXrayConfig(payload map[string]interface{}) commandResult {
 	// stay readable by that user even though the agent writes it as root.
 	_, _ = runCommand("chown xray:xray " + shellQuote(configPath) + " 2>/dev/null || true; chmod 600 " + shellQuote(configPath))
 
+	serviceName := a.xrayServiceName()
+	if !changed {
+		if statusOut, statusErr := runCommand("systemctl is-active " + shellQuote(serviceName)); statusErr == nil && strings.TrimSpace(statusOut) == "active" {
+			writeLog("info", "xray config unchanged; service already active")
+			return commandResult{
+				ExitCode: 0,
+				Output:   "xray config unchanged; service already active",
+				Data: map[string]interface{}{
+					"config_path": configPath,
+					"changed":     false,
+				},
+			}
+		}
+	}
+
 	testOutput, testErr := runCommand("xray run -test -config " + shellQuote(configPath))
 	if testErr != nil {
+		writeLog("warn", "xray config test failed: %s", strings.TrimSpace(testOutput))
 		return commandResult{ExitCode: exitCodeFromErr(testErr), Output: strings.TrimSpace(defaultStringValue(testOutput, "Xray 配置校验失败"))}
 	}
 
-	serviceName := a.xrayServiceName()
 	_, _ = runCommand("systemctl enable " + shellQuote(serviceName) + " >/dev/null 2>&1 || true")
 	restartOutput, restartErr := runCommand("systemctl restart " + shellQuote(serviceName))
 	if restartErr != nil {
+		writeLog("warn", "xray service restart failed: %s", strings.TrimSpace(restartOutput))
 		return commandResult{ExitCode: exitCodeFromErr(restartErr), Output: strings.TrimSpace(defaultStringValue(restartOutput, "Xray 服务重启失败"))}
 	}
+	writeLog("info", "xray config applied and service %s restarted (changed=%t)", serviceName, changed)
 	return commandResult{
 		ExitCode: 0,
 		Output:   "xray config written and service restarted",
@@ -172,7 +189,23 @@ func (a *agent) currentXrayStatus() (string, string) {
 }
 
 // xrayTrafficMap queries per-user traffic counters from the local Xray stats API.
+// Non-reset heartbeat reads are cached briefly to avoid spawning `xray api statsquery` every 2s.
 func (a *agent) xrayTrafficMap(reset bool) (map[string]interface{}, error) {
+	if !reset {
+		a.xrayStatsMu.Lock()
+		if a.xrayStatsCache != nil && time.Since(a.xrayStatsCachedAt) < 10*time.Second {
+			cached := make(map[string]interface{}, len(a.xrayStatsCache))
+			for username, raw := range a.xrayStatsCache {
+				if counters, ok := raw.(map[string]int64); ok {
+					cached[username] = map[string]interface{}{"rx": counters["rx"], "tx": counters["tx"]}
+				}
+			}
+			a.xrayStatsMu.Unlock()
+			return cached, nil
+		}
+		a.xrayStatsMu.Unlock()
+	}
+
 	apiListen := defaultStringValue(a.cfg.XrayAPIListen, defaultXrayAPIListen)
 	command := "xray api statsquery --server=" + shellQuote(apiListen) + " -pattern 'user>>>'"
 	if reset {
@@ -180,6 +213,7 @@ func (a *agent) xrayTrafficMap(reset bool) (map[string]interface{}, error) {
 	}
 	output, err := runCommandWithTimeout(command, 30*time.Second)
 	if err != nil {
+		writeLog("warn", "xray statsquery failed: %v", err)
 		return nil, err
 	}
 	counters, err := parseXrayUserStats([]byte(output))
@@ -190,6 +224,21 @@ func (a *agent) xrayTrafficMap(reset bool) (map[string]interface{}, error) {
 	for username, item := range counters {
 		traffic[username] = map[string]interface{}{"rx": item["rx"], "tx": item["tx"]}
 	}
+
+	a.xrayStatsMu.Lock()
+	if reset {
+		a.xrayStatsCache = nil
+		a.xrayStatsCachedAt = time.Time{}
+	} else {
+		snapshot := make(map[string]interface{}, len(counters))
+		for username, item := range counters {
+			snapshot[username] = map[string]int64{"rx": item["rx"], "tx": item["tx"]}
+		}
+		a.xrayStatsCache = snapshot
+		a.xrayStatsCachedAt = time.Now()
+	}
+	a.xrayStatsMu.Unlock()
+
 	return traffic, nil
 }
 

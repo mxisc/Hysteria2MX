@@ -1,4 +1,4 @@
-﻿export type ServiceStatus = 'running' | 'degraded' | 'stopped'
+export type ServiceStatus = 'running' | 'degraded' | 'stopped'
 export type UserStatus = 'active' | 'suspended'
 export type ServiceAction = 'start' | 'stop' | 'restart' | 'status' | 'upgrade-agent'
 export type TlsMode = 'acme' | 'self_signed'
@@ -6,7 +6,7 @@ export type AdminRole = 'super_admin' | 'operator' | 'auditor' | 'viewer'
 export type AdminStatus = 'active' | 'disabled'
 export type NodeDeployMode = 'ssh' | 'local'
 export type ProtocolMode = 'hysteria2' | 'vless_reality' | 'dual'
-export type NodeLogSource = 'service' | 'agent' | 'xray'
+export type NodeLogSource = 'service' | 'agent'
 export type NodeManageMode = 'agent' | 'ssh'
 export type AgentStatus = 'pending' | 'online' | 'offline' | 'error'
 
@@ -516,8 +516,3 @@ export interface NodeMonitorData {
   bucket_ms: number
   retention_days: number
 }
-
-
-
-
-

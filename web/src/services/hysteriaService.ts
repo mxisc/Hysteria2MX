@@ -64,6 +64,19 @@ export async function probeRealityTarget(dest: string, serverName: string): Prom
   })
 }
 
+export interface RealityKeyPairResult {
+  private_key: string
+  public_key: string
+  short_id: string
+}
+
+export async function generateRealityKeyPair(): Promise<RealityKeyPairResult> {
+  return request<RealityKeyPairResult>('/nodes/reality-keypair', {
+    method: 'POST',
+    body: JSON.stringify({}),
+  })
+}
+
 export async function fetchCPUProtection(nodeId: number): Promise<CPUProtectionState> {
   if (await shouldUseMockPanel()) {
     const config = mockCPUProtection.get(nodeId)
@@ -654,5 +667,3 @@ export async function fetchNodeMonitor(nodeId: number, range: string, signal?: A
 }
 
 export function fetchNodeSecret(id:number,field:string):Promise<{value:string}>{return request(`/nodes/${id}/secret?field=${encodeURIComponent(field)}`)}
-
-

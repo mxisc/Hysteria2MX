@@ -20,7 +20,7 @@ const (
 	agentStatusOnline   = "online"
 	agentStatusOffline  = "offline"
 	agentStatusError    = "error"
-	currentAgentVersion = "0.1.10"
+	currentAgentVersion = "0.1.11"
 
 	taskStatusPending = "pending"
 	taskStatusRunning = "running"

@@ -1,4 +1,4 @@
-import { t as getMockNodes } from "./index-JcLaXD8v.js";
+import { t as getMockNodes } from "./index-DVd1Jd9T.js";
 //#region web/src/services/mockMonitor.ts
 function createMockMonitor(nodeId, range) {
 	const now = Date.now();

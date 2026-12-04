@@ -257,6 +257,7 @@ func (a *App) routes() http.Handler {
 	mux.HandleFunc("POST /api/nodes", a.handleCreateNode)
 	mux.HandleFunc("POST /api/nodes/install", a.handleCreateNodeAndInstall)
 	mux.HandleFunc("POST /api/nodes/reality-probe", a.handleRealityProbe)
+	mux.HandleFunc("POST /api/nodes/reality-keypair", a.handleRealityKeyPair)
 	mux.HandleFunc("POST /api/nodes/ssh-key-upload", a.handleUploadNodeSSHKey)
 	mux.HandleFunc("PUT /api/nodes/", a.handleUpdateNode)
 	mux.HandleFunc("DELETE /api/nodes/", a.handleDeleteNode)
@@ -398,6 +399,32 @@ func (a *App) handleRealityProbe(writer http.ResponseWriter, request *http.Reque
 	a.writeJSON(writer, http.StatusOK, apiEnvelope{Success: true, Data: result})
 }
 
+func (a *App) handleRealityKeyPair(writer http.ResponseWriter, request *http.Request) {
+	user, ok := requireUser(request.Context(), a.auth, writer, request)
+	if !ok || !requirePermission(user, "node.manage", writer) {
+		return
+	}
+	privateKey, publicKey, err := generateRealityKeyPair()
+	if err != nil {
+		writeError(writer, http.StatusInternalServerError, "REALITY 密钥对生成失败")
+		return
+	}
+	shortID, err := generateRealityShortID()
+	if err != nil {
+		writeError(writer, http.StatusInternalServerError, "REALITY ShortID 生成失败")
+		return
+	}
+	a.logAudit(request.Context(), user, request, "node.reality_keypair", "node", "", map[string]any{})
+	a.writeJSON(writer, http.StatusOK, apiEnvelope{
+		Success: true,
+		Data: map[string]any{
+			"private_key": privateKey,
+			"public_key":  publicKey,
+			"short_id":    shortID,
+		},
+	})
+}
+
 func (a *App) handleHysteriaAuth(writer http.ResponseWriter, request *http.Request) {
 	nodeID, ok := parseTrailingID(request.URL.Path, "/api/hysteria/auth/")
 	if !ok {
@@ -508,8 +535,20 @@ func (a *App) handleAgentHeartbeat(writer http.ResponseWriter, request *http.Req
 		}
 		if node, nodeErr := a.hysteria.getStoredNode(request.Context(), int64Value(record["node_id"])); nodeErr == nil && node != nil && !node.DeletedAt.Valid {
 			result["watchdog_interval_seconds"] = normalizeWatchdogIntervalSeconds(node.WatchdogIntervalSeconds)
-			result["udp_buffer_mb"] = normalizeUDPBufferMB(node.UDPBufferMB)
-			result["port_hop"] = buildNodePortHopSyncConfig(*node)
+			if nodeHasHysteria2(*node) {
+				result["udp_buffer_mb"] = normalizeUDPBufferMB(node.UDPBufferMB)
+				result["port_hop"] = buildNodePortHopSyncConfig(*node)
+			} else {
+				result["udp_buffer_mb"] = 0
+				result["port_hop"] = portHopSyncConfig{Enabled: false, ListenPort: node.ListenPort}
+			}
+			result["runtime"] = map[string]any{
+				"protocol_mode":      normalizeProtocolMode(node.ProtocolMode),
+				"vless_listen_port":  maxInt(node.VlessListenPort, defaultVlessListenPort),
+				"vless_service_name": defaultString(node.VlessServiceName, defaultVlessServiceName),
+				"vless_config_path":  defaultString(node.VlessConfigPath, defaultVlessConfigPath),
+				"vless_api_listen":   defaultString(node.VlessAPIListen, defaultVlessAPIListen),
+			}
 		} else if nodeErr != nil && a.logger != nil {
 			a.logger.Errorf("node network settings could not be loaded for heartbeat")
 		}
@@ -1160,8 +1199,9 @@ func (a *App) handleCreateNode(writer http.ResponseWriter, request *http.Request
 		return
 	}
 	a.logAudit(request.Context(), user, request, "node.create", "node", toString(item["id"]), map[string]any{
-		"name": item["name"],
-		"host": item["host"],
+		"name":          item["name"],
+		"host":          item["host"],
+		"protocol_mode": item["protocol_mode"],
 	})
 	maskNodeSecrets(item)
 	a.writeJSON(writer, http.StatusOK, apiEnvelope{Success: true, Data: map[string]any{"node": item}})
@@ -1195,9 +1235,10 @@ func (a *App) handleCreateNodeAndInstall(writer http.ResponseWriter, request *ht
 	}
 	refreshedNode, _ := a.hysteria.getNodeForUser(request.Context(), user, nodeID)
 	a.logAudit(request.Context(), user, request, "node.create_install", "node", strconv.FormatInt(nodeID, 10), map[string]any{
-		"name":    node["name"],
-		"host":    node["host"],
-		"node_id": nodeID,
+		"name":          node["name"],
+		"host":          node["host"],
+		"node_id":       nodeID,
+		"protocol_mode": node["protocol_mode"],
 	})
 	a.writeJSON(writer, http.StatusCreated, apiEnvelope{Success: true, Data: map[string]any{"node": refreshedNode, "install": installResult}})
 }
@@ -1239,15 +1280,21 @@ func (a *App) handleUpdateNode(writer http.ResponseWriter, request *http.Request
 		writeError(writer, http.StatusBadRequest, "请求体不是合法 JSON")
 		return
 	}
+	var previousProtocolMode string
+	if existing, err := a.hysteria.getStoredNode(request.Context(), id); err == nil && existing != nil {
+		previousProtocolMode = normalizeProtocolMode(existing.ProtocolMode)
+	}
 	item, err := a.hysteria.saveNode(request.Context(), payload, id)
 	if err != nil {
 		writeError(writer, http.StatusBadRequest, httpSafeError(err, "节点更新失败"))
 		return
 	}
 	a.logAudit(request.Context(), user, request, "node.update", "node", strconv.FormatInt(id, 10), map[string]any{
-		"name":    item["name"],
-		"host":    item["host"],
-		"node_id": id,
+		"name":                   item["name"],
+		"host":                   item["host"],
+		"node_id":                id,
+		"protocol_mode":          item["protocol_mode"],
+		"previous_protocol_mode": previousProtocolMode,
 	})
 	maskNodeSecrets(item)
 	a.writeJSON(writer, http.StatusOK, apiEnvelope{Success: true, Data: map[string]any{"node": item}})

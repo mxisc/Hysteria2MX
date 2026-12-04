@@ -27,7 +27,7 @@ import (
 	"time"
 )
 
-const agentVersion = "0.1.10"
+const agentVersion = "0.1.11"
 const logDir = "/var/log/mxinhy-agent"
 const agentLogPath = logDir + "/agent.log"
 const hysteriaLogPath = logDir + "/hysteria.log"
@@ -110,11 +110,20 @@ type heartbeatPayload struct {
 	UserTraffic              map[string]trafficCounter `json:"user_traffic"`
 }
 
+type runtimeSyncConfig struct {
+	ProtocolMode     string `json:"protocol_mode"`
+	VlessListenPort  int    `json:"vless_listen_port"`
+	VlessServiceName string `json:"vless_service_name"`
+	VlessConfigPath  string `json:"vless_config_path"`
+	VlessAPIListen   string `json:"vless_api_listen"`
+}
+
 type heartbeatResponse struct {
 	CPUProtection           *cpuProtectionConfig `json:"cpu_protection,omitempty"`
 	WatchdogIntervalSeconds *int                 `json:"watchdog_interval_seconds,omitempty"`
 	UDPBufferMB             *int                 `json:"udp_buffer_mb,omitempty"`
 	PortHop                 *portHopConfig       `json:"port_hop,omitempty"`
+	Runtime                 *runtimeSyncConfig   `json:"runtime,omitempty"`
 	Ok                      bool                 `json:"ok"`
 	PanelAPIBaseURL         string               `json:"panel_api_base_url,omitempty"`
 	Upgrade                 *agentUpgradeInfo    `json:"upgrade"`
@@ -190,6 +199,10 @@ type agent struct {
 	authMu                 sync.RWMutex
 	localAuthUsers         map[string]localAuthUser
 	localAuthListenerAlive bool
+
+	xrayStatsMu       sync.Mutex
+	xrayStatsCache    map[string]interface{}
+	xrayStatsCachedAt time.Time
 }
 
 type heartbeatSummary struct {
@@ -599,13 +612,102 @@ func (a *agent) sendHeartbeat() error {
 		}
 	}
 	if response.PortHop != nil {
-		if err := a.updatePortHop(*response.PortHop); err != nil {
+		hopTarget := *response.PortHop
+		if !a.protocolHasHysteria() {
+			hopTarget.Enabled = false
+			hopTarget.PortRange = ""
+		}
+		if err := a.updatePortHop(hopTarget); err != nil {
 			writeLog("warn", "port hopping synchronization skipped: %v", err)
+		}
+	}
+	if response.Runtime != nil {
+		if err := a.updateRuntimeConfig(*response.Runtime); err != nil {
+			writeLog("warn", "runtime configuration synchronization skipped: %v", err)
 		}
 	}
 	if response.CPUProtection != nil {
 		return a.updateCPUProtection(*response.CPUProtection)
 	}
+	return nil
+}
+
+func (a *agent) updateRuntimeConfig(next runtimeSyncConfig) error {
+	mode := strings.ToLower(strings.TrimSpace(next.ProtocolMode))
+	if mode != "vless_reality" && mode != "dual" {
+		mode = "hysteria2"
+	}
+	vlessService := defaultStringValue(next.VlessServiceName, defaultXrayServiceName)
+	vlessConfig := defaultStringValue(next.VlessConfigPath, defaultXrayConfigPath)
+	vlessAPI := defaultStringValue(next.VlessAPIListen, defaultXrayAPIListen)
+	vlessPort := next.VlessListenPort
+	if vlessPort < 1 || vlessPort > 65535 {
+		vlessPort = 443
+	}
+
+	if strings.ToLower(strings.TrimSpace(a.cfg.ProtocolMode)) == mode &&
+		a.xrayServiceName() == vlessService &&
+		a.xrayConfigPath() == vlessConfig &&
+		defaultStringValue(a.cfg.XrayAPIListen, defaultXrayAPIListen) == vlessAPI &&
+		a.cfg.XrayListenPort == vlessPort {
+		return nil
+	}
+
+	path := a.cfg.AgentConfigPath
+	if filepath.IsAbs(path) {
+		data, err := os.ReadFile(path)
+		if err != nil {
+			return err
+		}
+		var payload map[string]json.RawMessage
+		if err := json.Unmarshal(data, &payload); err != nil {
+			return err
+		}
+		fields := map[string]any{
+			"protocol_mode":      mode,
+			"vless_listen_port":  vlessPort,
+			"vless_service_name": vlessService,
+			"vless_config_path":  vlessConfig,
+			"vless_api_listen":   vlessAPI,
+		}
+		for k, v := range fields {
+			encoded, err := json.Marshal(v)
+			if err != nil {
+				return err
+			}
+			payload[k] = encoded
+		}
+		updated, err := json.Marshal(payload)
+		if err != nil {
+			return err
+		}
+		tmpPath := path + ".runtime.tmp"
+		defer func() { _ = os.Remove(tmpPath) }()
+		if err := os.WriteFile(tmpPath, updated, 0o600); err != nil {
+			return err
+		}
+		if err := os.Rename(tmpPath, path); err != nil {
+			return err
+		}
+	}
+
+	prevUnits := strings.Join(a.serviceUnits(), ",")
+	a.cfg.ProtocolMode = mode
+	a.cfg.XrayListenPort = vlessPort
+	a.cfg.XrayServiceName = vlessService
+	a.cfg.XrayConfigPath = vlessConfig
+	a.cfg.XrayAPIListen = vlessAPI
+	a.xrayStatsMu.Lock()
+	a.xrayStatsCache = nil
+	a.xrayStatsCachedAt = time.Time{}
+	a.xrayStatsMu.Unlock()
+
+	if prevUnits != strings.Join(a.serviceUnits(), ",") {
+		if err := a.restartCPUProtection(); err != nil {
+			writeLog("warn", "CPU protection reload after protocol change failed: %v", err)
+		}
+	}
+	writeLog("info", "runtime configuration synchronized from panel: protocol=%s", mode)
 	return nil
 }
 
@@ -747,10 +849,18 @@ func (a *agent) runScriptTask(payload map[string]interface{}, kind string) comma
 }
 
 func (a *agent) collectHeartbeatSummary() heartbeatSummary {
-	serviceStatus, serviceMessage := a.currentServiceStatus()
-	summary := heartbeatSummary{ServiceStatus: serviceStatus, ServiceMessage: serviceMessage}
+	var summary heartbeatSummary
+	if a.protocolHasHysteria() {
+		summary.ServiceStatus, summary.ServiceMessage = a.currentServiceStatus()
+	}
 	if a.protocolHasVless() {
 		summary.XRayServiceStatus, summary.XRayServiceMessage = a.currentXrayStatus()
+		if !a.protocolHasHysteria() {
+			summary.ServiceStatus = summary.XRayServiceStatus
+			summary.ServiceMessage = summary.XRayServiceMessage
+		} else if summary.ServiceStatus == "running" && summary.XRayServiceStatus != "running" {
+			summary.ServiceStatus = "degraded"
+		}
 	}
 
 	trafficData, err := a.fetchTrafficPayload(false)
@@ -896,21 +1006,14 @@ func (a *agent) fetchLogs(lines int, source string) commandResult {
 
 	source = normalizeLogSource(source)
 	if source == logSourceXray {
-		output, err := runCommand(fmt.Sprintf("journalctl -u %s -n %d --no-pager 2>/dev/null", shellQuote(a.xrayServiceName()), lines))
-		exitCode := 0
-		if err != nil {
-			exitCode = exitCodeFromErr(err)
-			if strings.TrimSpace(output) == "" {
-				output = "无法读取 Xray 日志，请确认 xray 服务已安装并运行"
-			}
+		return a.fetchXrayLogs(lines, source)
+	}
+	if source == logSourceService {
+		if !a.protocolHasHysteria() && a.protocolHasVless() {
+			return a.fetchXrayLogs(lines, source)
 		}
-		return commandResult{
-			ExitCode: exitCode,
-			Output:   trimRecentOutput(output),
-			Data: map[string]interface{}{
-				"logs":   trimRecentOutput(output),
-				"source": source,
-			},
+		if a.protocolHasHysteria() && a.protocolHasVless() {
+			return a.fetchDualServiceLogs(lines)
 		}
 	}
 	logPath := agentLogPath
@@ -937,6 +1040,44 @@ func (a *agent) fetchLogs(lines int, source string) commandResult {
 		Data: map[string]interface{}{
 			"logs":   trimRecentOutput(output),
 			"source": source,
+		},
+	}
+}
+
+func (a *agent) fetchXrayLogs(lines int, source string) commandResult {
+	output, err := runCommand(fmt.Sprintf("journalctl -u %s -n %d --no-pager 2>/dev/null", shellQuote(a.xrayServiceName()), lines))
+	exitCode := 0
+	if err != nil {
+		exitCode = exitCodeFromErr(err)
+		if strings.TrimSpace(output) == "" {
+			output = "无法读取 Xray 日志，请确认 xray 服务已安装并运行"
+		}
+	}
+	return commandResult{
+		ExitCode: exitCode,
+		Output:   trimRecentOutput(output),
+		Data: map[string]interface{}{
+			"logs":   trimRecentOutput(output),
+			"source": source,
+		},
+	}
+}
+
+func (a *agent) fetchDualServiceLogs(lines int) commandResult {
+	half := lines / 2
+	if half < 10 {
+		half = 10
+	}
+	_ = a.ensureServiceFileLogging()
+	hyOut, _ := runCommand(fmt.Sprintf("tail -n %d %s 2>/dev/null || echo 'Hysteria2 日志尚未生成'", half, shellQuote(hysteriaLogPath)))
+	xrayOut, _ := runCommand(fmt.Sprintf("journalctl -u %s -n %d --no-pager 2>/dev/null || echo 'Xray 日志不可用'", shellQuote(a.xrayServiceName()), half))
+	combined := "[Hysteria2]\n" + strings.TrimSpace(hyOut) + "\n\n[Xray / VLESS]\n" + strings.TrimSpace(xrayOut)
+	return commandResult{
+		ExitCode: 0,
+		Output:   trimRecentOutput(combined),
+		Data: map[string]interface{}{
+			"logs":   trimRecentOutput(combined),
+			"source": logSourceService,
 		},
 	}
 }
