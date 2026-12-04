@@ -1,4 +1,4 @@
-import type {
+﻿import type {
   MonitorNode,
   NodeMonitorData,
   CPUProtectionConfig,
@@ -45,6 +45,37 @@ import {
 const API_BASE = '/api'
 
 const mockCPUProtection = new Map<number, CPUProtectionConfig>()
+export interface RealityProbeResult {
+  ok: boolean
+  dest: string
+  server_name: string
+  tls_version: string
+  tls13: boolean
+  alpn: string
+  h2: boolean
+  rtt_ms: number
+  message: string
+}
+
+export interface AgentBootstrapInfo {
+  command: string
+  agent_id: string
+  panel_api_base_url: string
+  expires_at: number
+  online: boolean
+}
+
+export async function probeRealityTarget(dest: string, serverName: string): Promise<RealityProbeResult> {
+  return request<RealityProbeResult>('/nodes/reality-probe', {
+    method: 'POST',
+    body: JSON.stringify({ dest, server_name: serverName }),
+  })
+}
+
+export async function fetchAgentBootstrap(nodeId: number): Promise<AgentBootstrapInfo> {
+  return request<AgentBootstrapInfo>(`/nodes/${nodeId}/agent-bootstrap`)
+}
+
 export async function fetchCPUProtection(nodeId: number): Promise<CPUProtectionState> {
   if (await shouldUseMockPanel()) {
     const config = mockCPUProtection.get(nodeId)
@@ -635,3 +666,4 @@ export async function fetchNodeMonitor(nodeId: number, range: string, signal?: A
 }
 
 export function fetchNodeSecret(id:number,field:string):Promise<{value:string}>{return request(`/nodes/${id}/secret?field=${encodeURIComponent(field)}`)}
+

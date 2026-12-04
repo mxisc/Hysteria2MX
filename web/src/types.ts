@@ -1,11 +1,12 @@
-export type ServiceStatus = 'running' | 'degraded' | 'stopped'
+﻿export type ServiceStatus = 'running' | 'degraded' | 'stopped'
 export type UserStatus = 'active' | 'suspended'
 export type ServiceAction = 'start' | 'stop' | 'restart' | 'status' | 'upgrade-agent'
-export type NodeLogSource = 'service' | 'agent'
 export type TlsMode = 'acme' | 'self_signed'
 export type AdminRole = 'super_admin' | 'operator' | 'auditor' | 'viewer'
 export type AdminStatus = 'active' | 'disabled'
-export type NodeDeployMode = 'ssh' | 'local'
+export type NodeDeployMode = 'ssh' | 'local' | 'agent'
+export type ProtocolMode = 'hysteria2' | 'vless_reality' | 'dual'
+export type NodeLogSource = 'service' | 'agent' | 'xray'
 export type NodeManageMode = 'agent' | 'ssh'
 export type AgentStatus = 'pending' | 'online' | 'offline' | 'error'
 
@@ -102,6 +103,20 @@ export interface HysteriaNodeConfig {
   id: number
   current_node: number
   deploy_mode: NodeDeployMode
+  protocol_mode?: ProtocolMode
+  vless_listen_port?: number
+  vless_service_name?: string
+  vless_config_path?: string
+  vless_api_listen?: string
+  reality_dest?: string
+  reality_server_names?: string
+  reality_private_key?: string
+  reality_private_key_saved?: boolean
+  reality_public_key?: string
+  reality_short_ids?: string
+  reality_fingerprint?: string
+  reality_flow?: string
+  reality_xver?: number
   name: string
   host: string
   ssh_port: number
@@ -154,6 +169,20 @@ export interface HysteriaNodePayload {
 	 obfs_enabled: boolean
   name: string
   deploy_mode: NodeDeployMode
+  protocol_mode: ProtocolMode
+  vless_listen_port: number
+  vless_service_name: string
+  vless_config_path: string
+  vless_api_listen: string
+  reality_dest: string
+  reality_server_names: string
+  reality_private_key: string
+  reality_private_key_saved?: boolean
+  reality_public_key: string
+  reality_short_ids: string
+  reality_fingerprint: string
+  reality_flow: string
+  reality_xver: number
   host: string
   ssh_port: number
   ssh_username: string
@@ -487,3 +516,7 @@ export interface NodeMonitorData {
   bucket_ms: number
   retention_days: number
 }
+
+
+
+

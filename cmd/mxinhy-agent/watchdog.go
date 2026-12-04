@@ -134,14 +134,20 @@ func (a *agent) recoverServiceWith(run func(string) (string, error)) {
 	if (err != nil && !os.IsNotExist(err)) || (err == nil && strings.TrimSpace(string(intent)) != "running") {
 		return // Fail closed when operator intent cannot be read.
 	}
-	status, _ := run("systemctl is-active " + shellQuote(a.cfg.ServiceName))
-	status = strings.TrimSpace(status)
-	if status != "inactive" && status != "failed" {
-		return // Do not interrupt transitions or start a missing/unknown unit.
+	recovered := false
+	for _, unit := range a.serviceUnits() {
+		status, _ := run("systemctl is-active " + shellQuote(unit))
+		status = strings.TrimSpace(status)
+		if status != "inactive" && status != "failed" {
+			continue // Do not interrupt transitions or start a missing/unknown unit.
+		}
+		if _, err := run("systemctl start " + shellQuote(unit)); err != nil {
+			writeLog("warn", "服务自动恢复失败，将在下一检查周期重试")
+			continue
+		}
+		recovered = true
 	}
-	if _, err := run("systemctl start " + shellQuote(a.cfg.ServiceName)); err != nil {
-		writeLog("warn", "服务自动恢复失败，将在下一检查周期重试")
-		return
+	if recovered {
+		writeLog("info", "已尝试自动恢复停止运行的服务")
 	}
-	writeLog("info", "已尝试自动恢复停止运行的服务")
 }

@@ -40,6 +40,10 @@ const (
 	opcodeRestartAgent     = 11
 	opcodeKickClients      = 12
 	opcodeSyncLocalAuth    = 13
+	opcodeInstallRuntime   = 14
+	opcodeApplyXrayConfig  = 15
+	opcodeFetchXrayStats   = 16
+	opcodeUninstallRuntime = 17
 
 	agentRequestToleranceSeconds = 300
 	agentOfflineGraceMultiplier  = 3
@@ -151,8 +155,9 @@ func (s *agentService) presentAgent(record map[string]any) map[string]any {
 	if record == nil {
 		return nil
 	}
+	payload := mapValue(record["last_payload_json"])
 	return map[string]any{
-		"system_metrics":             mapValue(record["last_payload_json"])["system_metrics"],
+		"system_metrics":             payload["system_metrics"],
 		"agent_id":                   record["agent_id"],
 		"status":                     s.effectiveStatus(record),
 		"version":                    record["version"],
@@ -164,6 +169,8 @@ func (s *agentService) presentAgent(record map[string]any) map[string]any {
 		"last_error":                 record["last_error"],
 		"last_service_status":        record["last_service_status"],
 		"last_service_message":       record["last_service_message"],
+		"xray_service_status":        payload["xray_service_status"],
+		"xray_service_message":       decodeBase64Field(toString(payload["xray_service_message_base64"])),
 		"last_total_rx":              record["last_total_rx"],
 		"last_total_tx":              record["last_total_tx"],
 		"last_user_count":            record["last_user_count"],
@@ -515,6 +522,14 @@ func opcodeLabel(opcode int) string {
 		return "踢下线用户"
 	case opcodeSyncLocalAuth:
 		return "同步本地鉴权"
+	case opcodeInstallRuntime:
+		return "安装运行时"
+	case opcodeApplyXrayConfig:
+		return "下发 Xray 配置"
+	case opcodeFetchXrayStats:
+		return "获取 Xray 流量"
+	case opcodeUninstallRuntime:
+		return "卸载运行时"
 	default:
 		return "未知任务"
 	}

@@ -30,6 +30,7 @@ type nodeRecord struct {
 	ID                           int64
 	CurrentNode                  int
 	DeployMode                   string
+	ProtocolMode                 string
 	Name                         string
 	Host                         string
 	SSHPort                      int
@@ -45,6 +46,18 @@ type nodeRecord struct {
 	PortHopEnabled               bool
 	PortHopRange                 string
 	PortHopIntervalSeconds       int
+	VlessListenPort              int
+	VlessServiceName             string
+	VlessConfigPath              string
+	VlessAPIListen               string
+	RealityDest                  string
+	RealityServerNames           string
+	RealityPrivateKey            string
+	RealityPublicKey             string
+	RealityShortIDs              string
+	RealityFingerprint           string
+	RealityFlow                  string
+	RealityXver                  int
 	TrafficStatsListen           string
 	TrafficStatsSecret           string
 	TLSMode                      string
@@ -78,6 +91,7 @@ type userRecord struct {
 	NodeID         int64
 	Username       string
 	AuthPassword   string
+	VlessUUID      string
 	Status         string
 	QuotaGB        int64
 	UsedGB         int64
@@ -170,8 +184,9 @@ func (s *hysteriaService) listNodesPageForUser(ctx context.Context, user *authUs
 	}
 
 	rows, err := s.db.QueryContext(ctx, `
-		SELECT id, current_node, deploy_mode, name, host, ssh_port, ssh_username, ssh_auth_type, ssh_password, ssh_private_key_path,
+		SELECT id, current_node, deploy_mode, protocol_mode, name, host, ssh_port, ssh_username, ssh_auth_type, ssh_password, ssh_private_key_path,
 		       sudo_password, install_script, service_name, config_path, listen_port, port_hop_enabled, port_hop_range, port_hop_interval_seconds,
+		       vless_listen_port, vless_service_name, vless_config_path, vless_api_listen, reality_dest, reality_server_names, reality_private_key, reality_public_key, reality_short_ids, reality_fingerprint, reality_flow, reality_xver,
 		       traffic_stats_listen, traffic_stats_secret,
 		       tls_mode, tls_cert_path, tls_key_path, domain, acme_email, obfs_password, obfs_enabled, disable_loss_compensation, masquerade_url, bandwidth_up_mbps,
 		       bandwidth_down_mbps, udp_buffer_mb, manage_mode, agent_enabled, agent_report_interval_seconds, agent_task_poll_interval_seconds, watchdog_interval_seconds,
@@ -250,16 +265,18 @@ func (s *hysteriaService) saveNode(ctx context.Context, payload map[string]any, 
 		}
 		_, err = s.db.ExecContext(ctx, `
 			UPDATE server_nodes SET
-				deploy_mode=?, name=?, host=?, ssh_port=?, ssh_username=?, ssh_auth_type=?, ssh_password=?, ssh_private_key_path=?, sudo_password=?,
+				deploy_mode=?, protocol_mode=?, name=?, host=?, ssh_port=?, ssh_username=?, ssh_auth_type=?, ssh_password=?, ssh_private_key_path=?, sudo_password=?,
 				install_script=?, service_name=?, config_path=?, listen_port=?, port_hop_enabled=?, port_hop_range=?, port_hop_interval_seconds=?,
+				vless_listen_port=?, vless_service_name=?, vless_config_path=?, vless_api_listen=?, reality_dest=?, reality_server_names=?, reality_private_key=?, reality_public_key=?, reality_short_ids=?, reality_fingerprint=?, reality_flow=?, reality_xver=?,
 				traffic_stats_listen=?, traffic_stats_secret=?, tls_mode=?,
 				tls_cert_path=?, tls_key_path=?, domain=?, acme_email=?, obfs_password=?, obfs_enabled=?, disable_loss_compensation=?, masquerade_url=?, bandwidth_up_mbps=?,
 				bandwidth_down_mbps=?, udp_buffer_mb=?, manage_mode=?, agent_enabled=?, agent_report_interval_seconds=?, agent_task_poll_interval_seconds=?, watchdog_interval_seconds=?,
 				agent_install_path=?, agent_config_path=?, agent_service_name=?
 			WHERE id=?`,
-			encrypted["deploy_mode"], encrypted["name"], encrypted["host"], encrypted["ssh_port"], encrypted["ssh_username"], encrypted["ssh_auth_type"],
+			encrypted["deploy_mode"], encrypted["protocol_mode"], encrypted["name"], encrypted["host"], encrypted["ssh_port"], encrypted["ssh_username"], encrypted["ssh_auth_type"],
 			encrypted["ssh_password"], encrypted["ssh_private_key_path"], encrypted["sudo_password"], encrypted["install_script"],
 			encrypted["service_name"], encrypted["config_path"], encrypted["listen_port"], encrypted["port_hop_enabled"], encrypted["port_hop_range"], encrypted["port_hop_interval_seconds"],
+			encrypted["vless_listen_port"], encrypted["vless_service_name"], encrypted["vless_config_path"], encrypted["vless_api_listen"], encrypted["reality_dest"], encrypted["reality_server_names"], encrypted["reality_private_key"], encrypted["reality_public_key"], encrypted["reality_short_ids"], encrypted["reality_fingerprint"], encrypted["reality_flow"], encrypted["reality_xver"],
 			encrypted["traffic_stats_listen"], encrypted["traffic_stats_secret"], encrypted["tls_mode"], encrypted["tls_cert_path"], encrypted["tls_key_path"],
 			encrypted["domain"], encrypted["acme_email"], encrypted["obfs_password"], encrypted["obfs_enabled"], encrypted["disable_loss_compensation"], encrypted["masquerade_url"],
 			encrypted["bandwidth_up_mbps"], encrypted["bandwidth_down_mbps"], encrypted["udp_buffer_mb"], encrypted["manage_mode"], encrypted["agent_enabled"],
@@ -273,16 +290,18 @@ func (s *hysteriaService) saveNode(ctx context.Context, payload map[string]any, 
 
 	result, err := s.db.ExecContext(ctx, `
 		INSERT INTO server_nodes (
-			deploy_mode, name, host, ssh_port, ssh_username, ssh_auth_type, ssh_password, ssh_private_key_path, sudo_password,
+			deploy_mode, protocol_mode, name, host, ssh_port, ssh_username, ssh_auth_type, ssh_password, ssh_private_key_path, sudo_password,
 			install_script, service_name, config_path, listen_port, port_hop_enabled, port_hop_range, port_hop_interval_seconds,
+			vless_listen_port, vless_service_name, vless_config_path, vless_api_listen, reality_dest, reality_server_names, reality_private_key, reality_public_key, reality_short_ids, reality_fingerprint, reality_flow, reality_xver,
 			traffic_stats_listen, traffic_stats_secret, tls_mode,
 			tls_cert_path, tls_key_path, domain, acme_email, obfs_password, obfs_enabled, disable_loss_compensation, masquerade_url, bandwidth_up_mbps, bandwidth_down_mbps, udp_buffer_mb,
 			manage_mode, agent_enabled, agent_report_interval_seconds, agent_task_poll_interval_seconds, watchdog_interval_seconds, agent_install_path,
 			agent_config_path, agent_service_name
-		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-		encrypted["deploy_mode"], encrypted["name"], encrypted["host"], encrypted["ssh_port"], encrypted["ssh_username"], encrypted["ssh_auth_type"],
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		encrypted["deploy_mode"], encrypted["protocol_mode"], encrypted["name"], encrypted["host"], encrypted["ssh_port"], encrypted["ssh_username"], encrypted["ssh_auth_type"],
 		encrypted["ssh_password"], encrypted["ssh_private_key_path"], encrypted["sudo_password"], encrypted["install_script"], encrypted["service_name"],
 		encrypted["config_path"], encrypted["listen_port"], encrypted["port_hop_enabled"], encrypted["port_hop_range"], encrypted["port_hop_interval_seconds"],
+		encrypted["vless_listen_port"], encrypted["vless_service_name"], encrypted["vless_config_path"], encrypted["vless_api_listen"], encrypted["reality_dest"], encrypted["reality_server_names"], encrypted["reality_private_key"], encrypted["reality_public_key"], encrypted["reality_short_ids"], encrypted["reality_fingerprint"], encrypted["reality_flow"], encrypted["reality_xver"],
 		encrypted["traffic_stats_listen"], encrypted["traffic_stats_secret"], encrypted["tls_mode"],
 		encrypted["tls_cert_path"], encrypted["tls_key_path"], encrypted["domain"], encrypted["acme_email"], encrypted["obfs_password"], encrypted["obfs_enabled"], encrypted["disable_loss_compensation"],
 		encrypted["masquerade_url"], encrypted["bandwidth_up_mbps"], encrypted["bandwidth_down_mbps"], encrypted["udp_buffer_mb"], encrypted["manage_mode"],
@@ -350,7 +369,7 @@ func (s *hysteriaService) listUsersPageForUser(ctx context.Context, user *authUs
 
 	args = append(args, pageSize, offset)
 	rows, err := s.db.QueryContext(ctx, `
-                SELECT u.id, u.public_id, u.node_id, u.username, u.auth_password, u.status, u.quota_gb, u.used_gb, u.used_bytes, u.speed_limit_mbps, u.expires_at, u.created_at, u.updated_at
+                SELECT u.id, u.public_id, u.node_id, u.username, u.auth_password, u.vless_uuid, u.status, u.quota_gb, u.used_gb, u.used_bytes, u.speed_limit_mbps, u.expires_at, u.created_at, u.updated_at
 		FROM hysteria_users u
 		INNER JOIN server_nodes n ON n.id = u.node_id AND n.deleted_at IS NULL
 		`+where+` ORDER BY u.id DESC LIMIT ? OFFSET ?`, args...)
@@ -455,7 +474,7 @@ func (s *hysteriaService) listLogicalUsersPageForUser(ctx context.Context, user 
 		detailArgs = append(detailArgs, username)
 	}
 	detailRows, err := s.db.QueryContext(ctx, `
-                SELECT u.id, u.public_id, u.node_id, u.username, u.auth_password, u.status, u.quota_gb, u.used_gb, u.used_bytes, u.speed_limit_mbps, u.expires_at, u.created_at, u.updated_at,
+                SELECT u.id, u.public_id, u.node_id, u.username, u.auth_password, u.vless_uuid, u.status, u.quota_gb, u.used_gb, u.used_bytes, u.speed_limit_mbps, u.expires_at, u.created_at, u.updated_at,
                        COALESCE(n.name, '') AS node_name
                 FROM hysteria_users u
                 INNER JOIN server_nodes n ON n.id = u.node_id AND n.deleted_at IS NULL
@@ -477,6 +496,7 @@ func (s *hysteriaService) listLogicalUsersPageForUser(ctx context.Context, user 
 			&record.NodeID,
 			&record.Username,
 			&record.AuthPassword,
+			&record.VlessUUID,
 			&record.Status,
 			&record.QuotaGB,
 			&record.UsedGB,
@@ -556,9 +576,9 @@ func (s *hysteriaService) createUser(ctx context.Context, payload map[string]any
 	var createdID int64
 	for index, node := range nodes {
 		result, err := s.db.ExecContext(ctx, `
-                INSERT INTO hysteria_users (public_id, node_id, username, auth_password, status, quota_gb, used_gb, used_bytes, speed_limit_mbps, expires_at)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-			s.generateUserPublicID(ctx), node.ID, data["username"], encryptedPassword, data["status"], data["quota_gb"], data["used_gb"], bytesFromGigabytesFloat(float64Value(data["used_gb"])), data["speed_limit_mbps"], data["expires_at"])
+                INSERT INTO hysteria_users (public_id, node_id, username, auth_password, vless_uuid, status, quota_gb, used_gb, used_bytes, speed_limit_mbps, expires_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+			s.generateUserPublicID(ctx), node.ID, data["username"], encryptedPassword, data["vless_uuid"], data["status"], data["quota_gb"], data["used_gb"], bytesFromGigabytesFloat(float64Value(data["used_gb"])), data["speed_limit_mbps"], data["expires_at"])
 		if err != nil {
 			return nil, normalizeDBError(err, "用户创建失败")
 		}
@@ -616,8 +636,8 @@ func (s *hysteriaService) updateUser(ctx context.Context, id int64, payload map[
 	nextExpires, _ := data["expires_at"].(sql.NullTime)
 	for _, item := range relatedUsers {
 		_, err = s.db.ExecContext(ctx, `
-                UPDATE hysteria_users SET username=?, auth_password=?, status=?, quota_gb=?, used_gb=?, used_bytes=?, speed_limit_mbps=?, expires_at=? WHERE id=?`,
-			data["username"], encryptedPassword, data["status"], data["quota_gb"], data["used_gb"], nextUsedBytes, data["speed_limit_mbps"], data["expires_at"], item.ID)
+                UPDATE hysteria_users SET username=?, auth_password=?, vless_uuid=?, status=?, quota_gb=?, used_gb=?, used_bytes=?, speed_limit_mbps=?, expires_at=? WHERE id=?`,
+			data["username"], encryptedPassword, data["vless_uuid"], data["status"], data["quota_gb"], data["used_gb"], nextUsedBytes, data["speed_limit_mbps"], data["expires_at"], item.ID)
 		if err != nil {
 			return nil, normalizeDBError(err, "用户更新失败")
 		}
@@ -705,8 +725,9 @@ func (s *hysteriaService) getUserSubscriptionInfo(ctx context.Context, id int64,
 	nodes := make([]map[string]any, 0, len(entries))
 	for _, entry := range entries {
 		nodes = append(nodes, map[string]any{
-			"id":   entry.Node.ID,
-			"name": entry.Node.Name,
+			"id":            entry.Node.ID,
+			"name":          entry.Node.Name,
+			"protocol_mode": normalizeProtocolMode(entry.Node.ProtocolMode),
 		})
 	}
 
@@ -779,43 +800,33 @@ func (s *hysteriaService) renderSubscriptionForUsername(ctx context.Context, use
 func renderURISubscriptionEntries(entries []subscriptionEntry) string {
 	lines := make([]string, 0, len(entries))
 	for _, entry := range entries {
-		lines = append(lines, buildConnectionURIForNodeUser(entry.Node, entry.User))
+		if nodeHasHysteria2(entry.Node) {
+			lines = append(lines, buildConnectionURIForNodeUser(entry.Node, entry.User))
+		}
+		if nodeHasVlessReality(entry.Node) {
+			if uri := buildVlessRealityProxyURI(entry.Node, entry.User); uri != "" {
+				lines = append(lines, uri)
+			}
+		}
 	}
 	return strings.Join(lines, "\n") + "\n"
 }
 
 func renderClashSubscriptionEntries(entries []subscriptionEntry) string {
-	proxyNames := make([]string, 0, len(entries))
+	proxyNames := make([]string, 0, len(entries)*2)
 	var builder strings.Builder
 	builder.WriteString("proxies:\n")
 	for _, entry := range entries {
 		name := entry.User.Username + "@" + entry.Node.Name
-		proxyNames = append(proxyNames, name)
-		builder.WriteString("  - name: " + yamlQuote(name) + "\n")
-		builder.WriteString("    type: hysteria2\n")
-		builder.WriteString("    server: " + yamlQuote(subscriptionServerHost(entry.Node)) + "\n")
-		builder.WriteString(fmt.Sprintf("    port: %d\n", entry.Node.ListenPort))
-		if hop := buildNodePortHopSyncConfig(entry.Node); hop.Enabled {
-			builder.WriteString("    ports: " + yamlQuote(hop.PortRange) + "\n")
-			builder.WriteString(fmt.Sprintf("    hop-interval: %d\n", normalizePortHopIntervalSeconds(entry.Node.PortHopIntervalSeconds)))
+		if nodeHasHysteria2(entry.Node) {
+			appendHysteria2ClashProxy(&builder, name, entry.Node, entry.User)
+			proxyNames = append(proxyNames, name)
 		}
-		builder.WriteString("    password: " + yamlQuote(entry.User.AuthPassword) + "\n")
-		if normalizeTLSMode(entry.Node.TLSMode) == "self_signed" {
-			builder.WriteString("    skip-cert-verify: true\n")
-		}
-		if strings.TrimSpace(entry.Node.Domain) != "" {
-			builder.WriteString("    sni: " + yamlQuote(strings.TrimSpace(entry.Node.Domain)) + "\n")
-		}
-		if !entry.Node.ObfsDisabled && strings.TrimSpace(entry.Node.ObfsPassword) != "" {
-			builder.WriteString("    obfs: salamander\n")
-			builder.WriteString("    obfs-password: " + yamlQuote(entry.Node.ObfsPassword) + "\n")
-		}
-		upMbps, downMbps := subscriptionBandwidth(entry.User)
-		if upMbps > 0 {
-			builder.WriteString(fmt.Sprintf("    up: %s\n", yamlQuote(fmt.Sprintf("%d Mbps", upMbps))))
-		}
-		if downMbps > 0 {
-			builder.WriteString(fmt.Sprintf("    down: %s\n", yamlQuote(fmt.Sprintf("%d Mbps", downMbps))))
+		if nodeHasVlessReality(entry.Node) {
+			vlessName := name + " [VLESS]"
+			if appendVlessClashProxy(&builder, vlessName, entry.Node, entry.User) {
+				proxyNames = append(proxyNames, vlessName)
+			}
 		}
 	}
 
@@ -829,6 +840,35 @@ func renderClashSubscriptionEntries(entries []subscriptionEntry) string {
 	builder.WriteString("rules:\n")
 	builder.WriteString("  - MATCH,PROXY\n")
 	return builder.String()
+}
+
+func appendHysteria2ClashProxy(builder *strings.Builder, name string, node nodeRecord, user userRecord) {
+	builder.WriteString("  - name: " + yamlQuote(name) + "\n")
+	builder.WriteString("    type: hysteria2\n")
+	builder.WriteString("    server: " + yamlQuote(subscriptionServerHost(node)) + "\n")
+	builder.WriteString(fmt.Sprintf("    port: %d\n", node.ListenPort))
+	if hop := buildNodePortHopSyncConfig(node); hop.Enabled {
+		builder.WriteString("    ports: " + yamlQuote(hop.PortRange) + "\n")
+		builder.WriteString(fmt.Sprintf("    hop-interval: %d\n", normalizePortHopIntervalSeconds(node.PortHopIntervalSeconds)))
+	}
+	builder.WriteString("    password: " + yamlQuote(user.AuthPassword) + "\n")
+	if normalizeTLSMode(node.TLSMode) == "self_signed" {
+		builder.WriteString("    skip-cert-verify: true\n")
+	}
+	if strings.TrimSpace(node.Domain) != "" {
+		builder.WriteString("    sni: " + yamlQuote(strings.TrimSpace(node.Domain)) + "\n")
+	}
+	if !node.ObfsDisabled && strings.TrimSpace(node.ObfsPassword) != "" {
+		builder.WriteString("    obfs: salamander\n")
+		builder.WriteString("    obfs-password: " + yamlQuote(node.ObfsPassword) + "\n")
+	}
+	upMbps, downMbps := subscriptionBandwidth(user)
+	if upMbps > 0 {
+		builder.WriteString(fmt.Sprintf("    up: %s\n", yamlQuote(fmt.Sprintf("%d Mbps", upMbps))))
+	}
+	if downMbps > 0 {
+		builder.WriteString(fmt.Sprintf("    down: %s\n", yamlQuote(fmt.Sprintf("%d Mbps", downMbps))))
+	}
 }
 
 func (s *hysteriaService) onlineClients(ctx context.Context, nodeID int64, page int, pageSize int) (map[string]any, error) {
@@ -1251,8 +1291,9 @@ func (s *hysteriaService) getUserMetricsForNode(ctx context.Context, nodeID int6
 
 func (s *hysteriaService) getStoredNode(ctx context.Context, id int64) (*nodeRecord, error) {
 	query := `
-		SELECT id, current_node, deploy_mode, name, host, ssh_port, ssh_username, ssh_auth_type, ssh_password, ssh_private_key_path,
+		SELECT id, current_node, deploy_mode, protocol_mode, name, host, ssh_port, ssh_username, ssh_auth_type, ssh_password, ssh_private_key_path,
 		       sudo_password, install_script, service_name, config_path, listen_port, port_hop_enabled, port_hop_range, port_hop_interval_seconds,
+		       vless_listen_port, vless_service_name, vless_config_path, vless_api_listen, reality_dest, reality_server_names, reality_private_key, reality_public_key, reality_short_ids, reality_fingerprint, reality_flow, reality_xver,
 		       traffic_stats_listen, traffic_stats_secret,
 		       tls_mode, tls_cert_path, tls_key_path, domain, acme_email, obfs_password, obfs_enabled, disable_loss_compensation, masquerade_url, bandwidth_up_mbps,
 		       bandwidth_down_mbps, udp_buffer_mb, manage_mode, agent_enabled, agent_report_interval_seconds, agent_task_poll_interval_seconds, watchdog_interval_seconds,
@@ -1282,8 +1323,9 @@ func (s *hysteriaService) getStoredNode(ctx context.Context, id int64) (*nodeRec
 
 func (s *hysteriaService) listStoredNodes(ctx context.Context) ([]nodeRecord, error) {
 	rows, err := s.db.QueryContext(ctx, `
-		SELECT id, current_node, deploy_mode, name, host, ssh_port, ssh_username, ssh_auth_type, ssh_password, ssh_private_key_path,
+		SELECT id, current_node, deploy_mode, protocol_mode, name, host, ssh_port, ssh_username, ssh_auth_type, ssh_password, ssh_private_key_path,
 		       sudo_password, install_script, service_name, config_path, listen_port, port_hop_enabled, port_hop_range, port_hop_interval_seconds,
+		       vless_listen_port, vless_service_name, vless_config_path, vless_api_listen, reality_dest, reality_server_names, reality_private_key, reality_public_key, reality_short_ids, reality_fingerprint, reality_flow, reality_xver,
 		       traffic_stats_listen, traffic_stats_secret,
 		       tls_mode, tls_cert_path, tls_key_path, domain, acme_email, obfs_password, obfs_enabled, disable_loss_compensation, masquerade_url, bandwidth_up_mbps,
 		       bandwidth_down_mbps, udp_buffer_mb, manage_mode, agent_enabled, agent_report_interval_seconds, agent_task_poll_interval_seconds, watchdog_interval_seconds,
@@ -1341,12 +1383,15 @@ func (s *hysteriaService) decryptStoredNodeSecrets(record *nodeRecord) error {
 	if record.TrafficStatsSecret, err = DecryptValue(record.TrafficStatsSecret, *s.cfg); err != nil {
 		return err
 	}
+	if record.RealityPrivateKey, err = DecryptValue(record.RealityPrivateKey, *s.cfg); err != nil {
+		return err
+	}
 	return nil
 }
 
 func (s *hysteriaService) getStoredUser(ctx context.Context, id int64) (*userRecord, error) {
 	row := s.db.QueryRowContext(ctx, `
-                SELECT id, public_id, node_id, username, auth_password, status, quota_gb, used_gb, used_bytes, speed_limit_mbps, expires_at, created_at, updated_at
+                SELECT id, public_id, node_id, username, auth_password, vless_uuid, status, quota_gb, used_gb, used_bytes, speed_limit_mbps, expires_at, created_at, updated_at
 		FROM hysteria_users WHERE id = ? LIMIT 1`, id)
 	record, err := scanUserRecord(row)
 	if err != nil {
@@ -1364,7 +1409,7 @@ func (s *hysteriaService) getStoredUserByPublicID(ctx context.Context, publicID 
 		return nil, nil
 	}
 	row := s.db.QueryRowContext(ctx, `
-                SELECT id, public_id, node_id, username, auth_password, status, quota_gb, used_gb, used_bytes, speed_limit_mbps, expires_at, created_at, updated_at
+                SELECT id, public_id, node_id, username, auth_password, vless_uuid, status, quota_gb, used_gb, used_bytes, speed_limit_mbps, expires_at, created_at, updated_at
 		FROM hysteria_users WHERE public_id = ? LIMIT 1`, publicID)
 	record, err := scanUserRecord(row)
 	if err != nil {
@@ -1510,6 +1555,7 @@ func (s *hysteriaService) presentUser(record userRecord, canViewSensitive bool) 
 	}
 	if !canViewSensitive {
 		item.AuthPassword = ""
+		item.VlessUUID = ""
 	}
 	return map[string]any{
 		"id":               item.ID,
@@ -1517,6 +1563,7 @@ func (s *hysteriaService) presentUser(record userRecord, canViewSensitive bool) 
 		"node_id":          item.NodeID,
 		"username":         item.Username,
 		"auth_password":    item.AuthPassword,
+		"vless_uuid":       item.VlessUUID,
 		"status":           item.Status,
 		"quota_gb":         item.QuotaGB,
 		"used_gb":          roundBytesToGigabytes(item.UsedBytes, item.UsedGB),
@@ -1544,11 +1591,16 @@ func (s *hysteriaService) decryptNode(record nodeRecord) (map[string]any, error)
 	if err != nil {
 		return nil, err
 	}
+	realityPrivateKey, err := DecryptValue(record.RealityPrivateKey, *s.cfg)
+	if err != nil {
+		return nil, err
+	}
 
 	return map[string]any{
 		"id":                               record.ID,
 		"current_node":                     0,
 		"deploy_mode":                      normalizeDeployMode(record.DeployMode),
+		"protocol_mode":                    normalizeProtocolMode(record.ProtocolMode),
 		"name":                             record.Name,
 		"host":                             record.Host,
 		"ssh_port":                         record.SSHPort,
@@ -1564,6 +1616,18 @@ func (s *hysteriaService) decryptNode(record nodeRecord) (map[string]any, error)
 		"port_hop_enabled":                 record.PortHopEnabled,
 		"port_hop_range":                   strings.TrimSpace(record.PortHopRange),
 		"port_hop_interval_seconds":        normalizePortHopIntervalSeconds(record.PortHopIntervalSeconds),
+		"vless_listen_port":                maxInt(record.VlessListenPort, defaultVlessListenPort),
+		"vless_service_name":               defaultString(record.VlessServiceName, defaultVlessServiceName),
+		"vless_config_path":                defaultString(record.VlessConfigPath, defaultVlessConfigPath),
+		"vless_api_listen":                 defaultString(record.VlessAPIListen, defaultVlessAPIListen),
+		"reality_dest":                     defaultString(record.RealityDest, defaultRealityDest),
+		"reality_server_names":             defaultString(record.RealityServerNames, defaultRealityServerName),
+		"reality_private_key":              realityPrivateKey,
+		"reality_public_key":               strings.TrimSpace(record.RealityPublicKey),
+		"reality_short_ids":                strings.TrimSpace(record.RealityShortIDs),
+		"reality_fingerprint":              normalizeRealityFingerprint(record.RealityFingerprint),
+		"reality_flow":                     normalizeRealityFlow(record.RealityFlow),
+		"reality_xver":                     normalizeRealityXver(record.RealityXver),
 		"traffic_stats_listen":             defaultString(record.TrafficStatsListen, "127.0.0.1:9999"),
 		"traffic_stats_secret":             trafficSecret,
 		"tls_mode":                         normalizeTLSMode(record.TLSMode),
@@ -1597,13 +1661,14 @@ func (s *hysteriaService) decryptUser(record userRecord) (userRecord, error) {
 		return userRecord{}, err
 	}
 	record.AuthPassword = authPassword
+	record.VlessUUID = strings.ToLower(strings.TrimSpace(record.VlessUUID))
 	record.Status = normalizeUserStatus(record.Status)
 	return record, nil
 }
 
 func (s *hysteriaService) encryptNodeSecrets(data map[string]any) (map[string]any, error) {
 	result := cloneMap(data)
-	for _, field := range []string{"ssh_password", "sudo_password", "obfs_password", "traffic_stats_secret"} {
+	for _, field := range []string{"ssh_password", "sudo_password", "obfs_password", "traffic_stats_secret", "reality_private_key"} {
 		encrypted, err := EncryptValue(toString(data[field]), *s.cfg)
 		if err != nil {
 			return nil, err
@@ -1640,6 +1705,19 @@ func (s *hysteriaService) normalizeNodePayload(payload map[string]any, current *
 		"port_hop_enabled":                 toBool(payload["port_hop_enabled"], boolValue(currentMap["port_hop_enabled"], false)),
 		"port_hop_range":                   defaultString(toTrimmedString(payload["port_hop_range"]), toString(currentMap["port_hop_range"])),
 		"port_hop_interval_seconds":        boundedInt(payload["port_hop_interval_seconds"], minPortHopIntervalSeconds, maxPortHopIntervalSeconds, normalizePortHopIntervalSeconds(intValue(currentMap["port_hop_interval_seconds"]))),
+		"protocol_mode":                    normalizeProtocolMode(defaultString(toTrimmedString(payload["protocol_mode"]), defaultString(toString(currentMap["protocol_mode"]), protocolModeHysteria2))),
+		"vless_listen_port":                boundedInt(payload["vless_listen_port"], 1, 65535, maxInt(intValue(currentMap["vless_listen_port"]), defaultVlessListenPort)),
+		"vless_service_name":               defaultString(toTrimmedString(payload["vless_service_name"]), defaultString(toString(currentMap["vless_service_name"]), defaultVlessServiceName)),
+		"vless_config_path":                defaultString(toTrimmedString(payload["vless_config_path"]), defaultString(toString(currentMap["vless_config_path"]), defaultVlessConfigPath)),
+		"vless_api_listen":                 defaultString(toTrimmedString(payload["vless_api_listen"]), defaultString(toString(currentMap["vless_api_listen"]), defaultVlessAPIListen)),
+		"reality_dest":                     defaultString(toTrimmedString(payload["reality_dest"]), defaultString(toString(currentMap["reality_dest"]), defaultRealityDest)),
+		"reality_server_names":             defaultString(toTrimmedString(payload["reality_server_names"]), defaultString(toString(currentMap["reality_server_names"]), defaultRealityServerName)),
+		"reality_private_key":              toTrimmedString(payload["reality_private_key"]),
+		"reality_public_key":               toTrimmedString(payload["reality_public_key"]),
+		"reality_short_ids":                defaultString(toTrimmedString(payload["reality_short_ids"]), toString(currentMap["reality_short_ids"])),
+		"reality_fingerprint":              normalizeRealityFingerprint(defaultString(toTrimmedString(payload["reality_fingerprint"]), defaultString(toString(currentMap["reality_fingerprint"]), defaultRealityFP))),
+		"reality_flow":                     normalizeRealityFlow(defaultString(toTrimmedString(payload["reality_flow"]), defaultString(toString(currentMap["reality_flow"]), defaultRealityFlow))),
+		"reality_xver":                     normalizeRealityXver(boundedInt(payload["reality_xver"], 0, 2, intValue(currentMap["reality_xver"]))),
 		"traffic_stats_listen":             defaultString(toTrimmedString(payload["traffic_stats_listen"]), "127.0.0.1:9999"),
 		"traffic_stats_secret":             toTrimmedString(payload["traffic_stats_secret"]),
 		"tls_mode":                         normalizeTLSMode(defaultString(toTrimmedString(payload["tls_mode"]), defaultString(toString(currentMap["tls_mode"]), "acme"))),
@@ -1697,9 +1775,13 @@ func (s *hysteriaService) normalizeNodePayload(payload map[string]any, current *
 		if data["traffic_stats_secret"] == "" {
 			data["traffic_stats_secret"] = toString(currentMap["traffic_stats_secret"])
 		}
+		if data["reality_private_key"] == "" {
+			data["reality_private_key"] = toString(currentMap["reality_private_key"])
+		}
 	}
 
-	if data["deploy_mode"] == "local" {
+	switch data["deploy_mode"] {
+	case "local":
 		data["host"] = defaultString(toTrimmedString(payload["host"]), "127.0.0.1")
 		data["ssh_port"] = 22
 		data["ssh_username"] = defaultString(toTrimmedString(payload["ssh_username"]), "root")
@@ -1707,33 +1789,46 @@ func (s *hysteriaService) normalizeNodePayload(payload map[string]any, current *
 		data["ssh_password"] = ""
 		data["ssh_private_key_path"] = ""
 		data["sudo_password"] = ""
-	} else if data["ssh_auth_type"] == "key" {
-		if token := toTrimmedString(payload["ssh_private_key_token"]); token != "" {
-			if s.sshKeys == nil {
-				return nil, errors.New("SSH 密钥服务不可用")
-			}
-			path, err := s.sshKeys.commit(token, toString(currentMap["ssh_private_key_path"]))
-			if err != nil {
-				return nil, err
-			}
-			data["ssh_private_key_path"] = path
-		} else if current != nil && toString(currentMap["ssh_private_key_path"]) != "" {
-			data["ssh_private_key_path"] = toString(currentMap["ssh_private_key_path"])
-		} else if toTrimmedString(payload["ssh_private_key_path"]) != "" {
-			return nil, errors.New("请通过上传方式提供 SSH 私钥和公钥文件")
-		} else {
-			return nil, errors.New("请选择 SSH 私钥和公钥文件后再保存节点")
-		}
+	case "agent":
+		// Agent 模式只要求主机可达，面板通过 agent 通道下发安装与配置任务，不再需要 SSH 凭据。
+		data["host"] = defaultString(toTrimmedString(payload["host"]), toString(currentMap["host"]))
+		data["ssh_port"] = 22
+		data["ssh_username"] = defaultString(toTrimmedString(payload["ssh_username"]), defaultString(toString(currentMap["ssh_username"]), "root"))
+		data["ssh_auth_type"] = "password"
 		data["ssh_password"] = ""
-	} else {
 		data["ssh_private_key_path"] = ""
+		data["sudo_password"] = ""
+		data["manage_mode"] = "agent"
+		data["agent_enabled"] = true
+	default:
+		if data["ssh_auth_type"] == "key" {
+			if token := toTrimmedString(payload["ssh_private_key_token"]); token != "" {
+				if s.sshKeys == nil {
+					return nil, errors.New("SSH 密钥服务不可用")
+				}
+				path, err := s.sshKeys.commit(token, toString(currentMap["ssh_private_key_path"]))
+				if err != nil {
+					return nil, err
+				}
+				data["ssh_private_key_path"] = path
+			} else if current != nil && toString(currentMap["ssh_private_key_path"]) != "" {
+				data["ssh_private_key_path"] = toString(currentMap["ssh_private_key_path"])
+			} else if toTrimmedString(payload["ssh_private_key_path"]) != "" {
+				return nil, errors.New("请通过上传方式提供 SSH 私钥和公钥文件")
+			} else {
+				return nil, errors.New("请选择 SSH 私钥和公钥文件后再保存节点")
+			}
+			data["ssh_password"] = ""
+		} else {
+			data["ssh_private_key_path"] = ""
+		}
 	}
 
 	if data["obfs_password"] == "" {
 		data["obfs_password"] = toString(currentMap["obfs_password"])
 	}
 	if data["obfs_password"] == "" {
-		if boolValue(data["obfs_enabled"], true) {
+		if boolValue(data["obfs_enabled"], true) && protocolModeHasHysteria2(toString(data["protocol_mode"])) {
 			return nil, errors.New("开启混淆时请填写混淆密码")
 		}
 		secret, e := randomHex(24)
@@ -1752,17 +1847,24 @@ func (s *hysteriaService) normalizeNodePayload(payload map[string]any, current *
 			return nil, errors.New(required + " 不能为空")
 		}
 	}
-	if data["tls_mode"] == "acme" {
-		for _, required := range []string{"domain", "acme_email"} {
-			if strings.TrimSpace(toString(data[required])) == "" {
-				return nil, errors.New(required + " 不能为空")
+	if protocolModeHasHysteria2(toString(data["protocol_mode"])) {
+		if data["tls_mode"] == "acme" {
+			for _, required := range []string{"domain", "acme_email"} {
+				if strings.TrimSpace(toString(data[required])) == "" {
+					return nil, errors.New(required + " 不能为空")
+				}
+			}
+		} else {
+			for _, required := range []string{"tls_cert_path", "tls_key_path"} {
+				if strings.TrimSpace(toString(data[required])) == "" {
+					return nil, errors.New(required + " 不能为空")
+				}
 			}
 		}
-	} else {
-		for _, required := range []string{"tls_cert_path", "tls_key_path"} {
-			if strings.TrimSpace(toString(data[required])) == "" {
-				return nil, errors.New(required + " 不能为空")
-			}
+	}
+	if protocolModeHasVlessReality(toString(data["protocol_mode"])) {
+		if err := normalizeVlessNodeFields(data); err != nil {
+			return nil, err
 		}
 	}
 	return data, nil
@@ -1796,10 +1898,25 @@ func (s *hysteriaService) normalizeUserPayload(payload map[string]any, current *
 		return nil, err
 	}
 
+	vlessUUID := strings.ToLower(strings.TrimSpace(toString(payload["vless_uuid"])))
+	if vlessUUID == "" {
+		vlessUUID = currentValue.VlessUUID
+	}
+	if vlessUUID == "" {
+		generated, genErr := generateUUIDv4()
+		if genErr != nil {
+			return nil, errors.New("VLESS UUID 生成失败")
+		}
+		vlessUUID = generated
+	} else if !isValidUUID(vlessUUID) {
+		return nil, errors.New("VLESS UUID 格式不正确")
+	}
+
 	return map[string]any{
 		"node_id":          nodeID,
 		"username":         username,
 		"auth_password":    authPassword,
+		"vless_uuid":       vlessUUID,
 		"status":           status,
 		"quota_gb":         quotaGB,
 		"used_gb":          usedGB,
@@ -1836,8 +1953,15 @@ func (s *hysteriaService) assertUniqueUserCredential(ctx context.Context, nodeID
 }
 
 func (s *hysteriaService) assertNodeIdentityAvailable(ctx context.Context, data map[string]any, ignoreNodeID int64) error {
-	query := `SELECT id FROM server_nodes WHERE deleted_at IS NULL AND deploy_mode = ? AND host = ? AND ssh_port = ? AND ssh_username = ? AND listen_port = ?`
-	args := []any{data["deploy_mode"], data["host"], data["ssh_port"], data["ssh_username"], data["listen_port"]}
+	var query string
+	var args []any
+	if toString(data["deploy_mode"]) == "agent" {
+		query = `SELECT id FROM server_nodes WHERE deleted_at IS NULL AND deploy_mode = ? AND host = ? AND protocol_mode = ? AND listen_port = ? AND vless_listen_port = ?`
+		args = []any{data["deploy_mode"], data["host"], data["protocol_mode"], data["listen_port"], data["vless_listen_port"]}
+	} else {
+		query = `SELECT id FROM server_nodes WHERE deleted_at IS NULL AND deploy_mode = ? AND host = ? AND ssh_port = ? AND ssh_username = ? AND listen_port = ? AND protocol_mode = ? AND vless_listen_port = ?`
+		args = []any{data["deploy_mode"], data["host"], data["ssh_port"], data["ssh_username"], data["listen_port"], data["protocol_mode"], data["vless_listen_port"]}
+	}
 	if ignoreNodeID > 0 {
 		query += ` AND id <> ?`
 		args = append(args, ignoreNodeID)
@@ -1900,10 +2024,18 @@ func (s *hysteriaService) ensureSubscriptionUsersOnAvailableNodes(ctx context.Co
 		if err != nil {
 			return errors.New("用户认证密码加密失败")
 		}
+		vlessUUID := strings.ToLower(strings.TrimSpace(template.VlessUUID))
+		if !isValidUUID(vlessUUID) {
+			generated, genErr := generateUUIDv4()
+			if genErr != nil {
+				return errors.New("VLESS UUID 生成失败")
+			}
+			vlessUUID = generated
+		}
 		if _, err := s.db.ExecContext(ctx, `
-                        INSERT INTO hysteria_users (public_id, node_id, username, auth_password, status, quota_gb, used_gb, used_bytes, speed_limit_mbps, expires_at)
-                        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-			s.generateUserPublicID(ctx), node.ID, template.Username, encryptedPassword, template.Status, template.QuotaGB, template.UsedGB, template.UsedBytes, template.SpeedLimitMbps, template.ExpiresAt); err != nil {
+                        INSERT INTO hysteria_users (public_id, node_id, username, auth_password, vless_uuid, status, quota_gb, used_gb, used_bytes, speed_limit_mbps, expires_at)
+                        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+			s.generateUserPublicID(ctx), node.ID, template.Username, encryptedPassword, vlessUUID, template.Status, template.QuotaGB, template.UsedGB, template.UsedBytes, template.SpeedLimitMbps, template.ExpiresAt); err != nil {
 			return normalizeDBError(err, "订阅用户同步失败")
 		}
 		s.queueLocalAuthRefresh(ctx, node, nil)
@@ -1919,7 +2051,7 @@ func (s *hysteriaService) resolveSubscriptionEntries(ctx context.Context, userna
 	}
 
 	rows, err := s.db.QueryContext(ctx, `
-                SELECT id, public_id, node_id, username, auth_password, status, quota_gb, used_gb, used_bytes, speed_limit_mbps, expires_at, created_at, updated_at
+                SELECT id, public_id, node_id, username, auth_password, vless_uuid, status, quota_gb, used_gb, used_bytes, speed_limit_mbps, expires_at, created_at, updated_at
 		FROM hysteria_users WHERE username = ? ORDER BY id DESC`, username)
 	if err != nil {
 		return nil, err
@@ -1946,6 +2078,14 @@ func (s *hysteriaService) resolveSubscriptionEntries(ctx context.Context, userna
 		}
 		if !s.isNodeAvailableForSubscription(ctx, *node) {
 			continue
+		}
+		if nodeHasVlessReality(*node) && !isValidUUID(decrypted.VlessUUID) {
+			generated, genErr := generateUUIDv4()
+			if genErr == nil {
+				if _, updateErr := s.db.ExecContext(ctx, `UPDATE hysteria_users SET vless_uuid = ? WHERE id = ?`, generated, decrypted.ID); updateErr == nil {
+					decrypted.VlessUUID = generated
+				}
+			}
 		}
 		entries = append(entries, subscriptionEntry{Node: *node, User: decrypted})
 	}
@@ -2135,7 +2275,7 @@ func (s *hysteriaService) listUsers(ctx context.Context, nodeID int64) ([]userRe
 		return nil, err
 	}
 	rows, err := s.db.QueryContext(ctx, `
-                SELECT id, public_id, node_id, username, auth_password, status, quota_gb, used_gb, used_bytes, speed_limit_mbps, expires_at, created_at, updated_at
+                SELECT id, public_id, node_id, username, auth_password, vless_uuid, status, quota_gb, used_gb, used_bytes, speed_limit_mbps, expires_at, created_at, updated_at
 		FROM hysteria_users WHERE node_id = ? ORDER BY id DESC`, node.ID)
 	if err != nil {
 		return nil, err
@@ -2158,7 +2298,7 @@ func (s *hysteriaService) listUsers(ctx context.Context, nodeID int64) ([]userRe
 
 func (s *hysteriaService) listStoredUsersByUsername(ctx context.Context, username string) ([]userRecord, error) {
 	rows, err := s.db.QueryContext(ctx, `
-                SELECT id, public_id, node_id, username, auth_password, status, quota_gb, used_gb, used_bytes, speed_limit_mbps, expires_at, created_at, updated_at
+                SELECT id, public_id, node_id, username, auth_password, vless_uuid, status, quota_gb, used_gb, used_bytes, speed_limit_mbps, expires_at, created_at, updated_at
                 FROM hysteria_users WHERE username = ? ORDER BY id DESC`, strings.TrimSpace(username))
 	if err != nil {
 		return nil, err
@@ -2185,7 +2325,7 @@ func (s *hysteriaService) listStoredUsersByUsername(ctx context.Context, usernam
 
 func (s *hysteriaService) findStoredUserByNodeAndUsername(ctx context.Context, nodeID int64, username string) (*userRecord, error) {
 	row := s.db.QueryRowContext(ctx, `
-                SELECT id, public_id, node_id, username, auth_password, status, quota_gb, used_gb, used_bytes, speed_limit_mbps, expires_at, created_at, updated_at
+                SELECT id, public_id, node_id, username, auth_password, vless_uuid, status, quota_gb, used_gb, used_bytes, speed_limit_mbps, expires_at, created_at, updated_at
 		FROM hysteria_users WHERE node_id = ? AND username = ? LIMIT 1`, nodeID, username)
 	record, err := scanUserRecord(row)
 	if err != nil {
@@ -2281,6 +2421,12 @@ func (s *hysteriaService) install(ctx context.Context, apiBaseURL string, nodeID
 	if err != nil || node == nil {
 		return nil, errors.New("请先保存 SSH 和 Hysteria2 配置")
 	}
+	if normalizeDeployMode(node.DeployMode) == "agent" {
+		return s.installViaAgent(ctx, *node, apiBaseURL)
+	}
+	if !protocolModeHasHysteria2(node.ProtocolMode) && nodeHasVlessReality(*node) {
+		return s.installVlessOnlyOverSSH(ctx, *node, apiBaseURL)
+	}
 	preflightOutput := ""
 	dependencyResult, err := s.ensureNodeInstallDependencies(*node)
 	if err != nil {
@@ -2334,14 +2480,86 @@ func (s *hysteriaService) install(ctx context.Context, apiBaseURL string, nodeID
 			agentResult["output"] = s.humanizeNodeInstallOutput(joinInstallOutputs(preflightOutput, toString(agentResult["output"])))
 			return agentResult, nil
 		}
+		if nodeHasVlessReality(*node) {
+			xrayResult, err := s.installXrayRuntime(ctx, *node, apiBaseURL)
+			if err != nil {
+				return nil, err
+			}
+			if intValue(xrayResult["exitCode"]) != 0 {
+				xrayResult["output"] = s.humanizeNodeInstallOutput(joinInstallOutputs(preflightOutput, toString(xrayResult["output"])))
+				return xrayResult, nil
+			}
+			return map[string]any{
+				"command":  "ssh/bootstrap-agent",
+				"output":   joinInstallOutputs(preflightOutput, toString(restartResult["output"]), toString(agentResult["output"]), toString(xrayResult["output"])),
+				"exitCode": 0,
+			}, nil
+		}
 		return map[string]any{
 			"command":  "ssh/bootstrap-agent",
 			"output":   joinInstallOutputs(preflightOutput, toString(restartResult["output"]), toString(agentResult["output"])),
 			"exitCode": 0,
 		}, nil
 	}
+	if nodeHasVlessReality(*node) {
+		xrayResult, err := s.installXrayRuntime(ctx, *node, apiBaseURL)
+		if err != nil {
+			return nil, err
+		}
+		if intValue(xrayResult["exitCode"]) != 0 {
+			xrayResult["output"] = s.humanizeNodeInstallOutput(joinInstallOutputs(preflightOutput, toString(xrayResult["output"])))
+			return xrayResult, nil
+		}
+		restartResult["output"] = joinInstallOutputs(preflightOutput, toString(restartResult["output"]), toString(xrayResult["output"]))
+		return restartResult, nil
+	}
 	restartResult["output"] = joinInstallOutputs(preflightOutput, toString(restartResult["output"]))
 	return restartResult, nil
+}
+
+// installXrayRuntime installs Xray-core over SSH and writes the generated REALITY config.
+func (s *hysteriaService) installXrayRuntime(ctx context.Context, node nodeRecord, apiBaseURL string) (map[string]any, error) {
+	installResult, err := s.remote.run(node, xrayInstallScript, "ssh/install-xray")
+	if err != nil {
+		return nil, err
+	}
+	if intValue(installResult["exitCode"]) != 0 {
+		return installResult, nil
+	}
+	payload, err := s.buildConfigTaskPayload(ctx, node, apiBaseURL)
+	if err != nil {
+		return nil, err
+	}
+	configBase64 := toString(payload["xray_config_base64"])
+	serviceName := defaultString(node.VlessServiceName, defaultVlessServiceName)
+	configPath := defaultString(node.VlessConfigPath, defaultVlessConfigPath)
+	command := fmt.Sprintf("mkdir -p $(dirname %s) && echo %s | base64 -d > %s && systemctl enable %s >/dev/null 2>&1 || true && systemctl restart %s",
+		shellQuote(configPath), shellQuote(configBase64), shellQuote(configPath), shellQuote(serviceName), shellQuote(serviceName))
+	return s.remote.run(node, command, "ssh/deploy-xray")
+}
+
+func (s *hysteriaService) installVlessOnlyOverSSH(ctx context.Context, node nodeRecord, apiBaseURL string) (map[string]any, error) {
+	dependencyResult, err := s.ensureNodeInstallDependencies(node)
+	if err != nil {
+		return nil, err
+	}
+	preflightOutput := ""
+	if dependencyResult != nil {
+		if intValue(dependencyResult["exitCode"]) != 0 {
+			dependencyResult["output"] = s.humanizeNodeInstallOutput(toString(dependencyResult["output"]))
+			return dependencyResult, nil
+		}
+		preflightOutput = strings.TrimSpace(toString(dependencyResult["output"]))
+	}
+	result, err := s.installXrayRuntime(ctx, node, apiBaseURL)
+	if err != nil {
+		return nil, err
+	}
+	result["output"] = joinInstallOutputs(preflightOutput, toString(result["output"]))
+	if intValue(result["exitCode"]) != 0 {
+		result["output"] = s.humanizeNodeInstallOutput(toString(result["output"]))
+	}
+	return result, nil
 }
 
 func (s *hysteriaService) ensureNodeInstallDependencies(node nodeRecord) (map[string]any, error) {
@@ -2450,10 +2668,34 @@ func (s *hysteriaService) uninstall(ctx context.Context, nodeID int64) (map[stri
 	if err != nil || node == nil {
 		return nil, errors.New("请先保存节点配置")
 	}
+	runtimeCommand := s.buildRuntimeUninstallCommand(*node)
+	selfUninstallCommand := buildAgentSelfUninstallCommand(*node)
+	agentOnline := false
+	if s.agents != nil {
+		if record, agentErr := s.agents.getAgentRecordByNodeID(ctx, node.ID); agentErr == nil && record != nil && s.agents.isRecordOnline(record) {
+			agentOnline = true
+		}
+	}
+	if agentOnline {
+		result, agentErr := s.runAgentTask(ctx, *node, opcodeUninstallRuntime, map[string]any{"script": runtimeCommand}, 180)
+		if agentErr == nil {
+			// Agent removes itself in the background so the task result can still be reported.
+			_, _ = s.agents.enqueueTask(ctx, node.ID, opcodeUninstallRuntime, map[string]any{"script": selfUninstallCommand}, 0, 60)
+			s.agents.markAgentOfflineByNodeID(ctx, node.ID, "节点执行了卸载流程")
+			result["output"] = joinInstallOutputs(toString(result["output"]), "运行时已卸载，Agent 将在后台自动退出并删除自身")
+			return result, nil
+		}
+		if normalizeDeployMode(node.DeployMode) != "ssh" {
+			return nil, agentErr
+		}
+	}
 	if s.agents != nil {
 		s.agents.markAgentOfflineByNodeID(ctx, node.ID, "节点执行了卸载流程")
 	}
-	return s.remote.run(*node, s.buildUninstallCommand(*node), "")
+	if normalizeDeployMode(node.DeployMode) != "ssh" {
+		return nil, errors.New("节点 Agent 当前离线，无法远程卸载；请等待 Agent 恢复在线后重试")
+	}
+	return s.remote.run(*node, runtimeCommand+" && "+selfUninstallCommand, "")
 }
 
 func (s *hysteriaService) deployConfig(ctx context.Context, apiBaseURL string, nodeID int64) (map[string]any, error) {
@@ -2535,14 +2777,22 @@ func (s *hysteriaService) logs(ctx context.Context, nodeID int64, source string)
 	if source == "agent" {
 		return nil, errors.New("该节点未启用 Agent，无法读取 Agent 日志")
 	}
+	if source == "xray" {
+		serviceName := defaultString(node.VlessServiceName, defaultVlessServiceName)
+		return s.remote.run(*node, fmt.Sprintf("journalctl -u %s -n 50 --no-pager 2>/dev/null || echo \"Xray 日志不可用，请确认 xray 服务已安装并运行\"", shellQuote(serviceName)), "")
+	}
 	return s.remote.run(*node, `tail -n 50 /var/log/mxinhy-agent/hysteria.log 2>/dev/null || echo "节点日志文件尚未生成，请先通过 Agent 重新下发配置或重启服务以启用文件日志"`, "")
 }
 
 func normalizeNodeLogSource(source string) string {
-	if strings.EqualFold(strings.TrimSpace(source), "agent") {
+	switch strings.ToLower(strings.TrimSpace(source)) {
+	case "agent":
 		return "agent"
+	case "xray":
+		return "xray"
+	default:
+		return "service"
 	}
-	return "service"
 }
 
 func (s *hysteriaService) syncTrafficUsage(ctx context.Context, clear bool, nodeID int64) (map[string]any, error) {
@@ -2552,13 +2802,35 @@ func (s *hysteriaService) syncTrafficUsage(ctx context.Context, clear bool, node
 	}
 	var result map[string]any
 	if s.shouldUseAgent(*node) {
-		result, err = s.runAgentTask(ctx, *node, opcodeSyncTrafficClear, map[string]any{"clear": clear}, 20)
-		if err != nil {
-			return nil, err
+		if protocolModeHasHysteria2(node.ProtocolMode) {
+			result, err = s.runAgentTask(ctx, *node, opcodeSyncTrafficClear, map[string]any{"clear": clear}, 20)
+			if err != nil {
+				return nil, err
+			}
+			result, err = s.applyTrafficUsagePayload(ctx, *node, mapValue(mapValue(result["payload"])["traffic"]), result)
+			if err != nil {
+				return nil, err
+			}
 		}
-		result, err = s.applyTrafficUsagePayload(ctx, *node, mapValue(mapValue(result["payload"])["traffic"]), result)
-		if err != nil {
-			return nil, err
+		if nodeHasVlessReality(*node) {
+			xrayResult, xrayErr := s.runAgentTask(ctx, *node, opcodeFetchXrayStats, map[string]any{"reset": clear}, 30)
+			if xrayErr != nil {
+				if !protocolModeHasHysteria2(node.ProtocolMode) {
+					return nil, xrayErr
+				}
+			} else if intValue(xrayResult["exitCode"]) != 0 {
+				if !protocolModeHasHysteria2(node.ProtocolMode) {
+					return xrayResult, nil
+				}
+			} else {
+				xrayResult, err = s.applyTrafficUsagePayload(ctx, *node, mapValue(mapValue(xrayResult["payload"])["users"]), xrayResult)
+				if err != nil {
+					return nil, err
+				}
+				if result == nil {
+					result = xrayResult
+				}
+			}
 		}
 	} else {
 		result, err = s.syncTrafficUsageForNode(ctx, *node, clear)
@@ -2684,8 +2956,17 @@ func (s *hysteriaService) buildAgentStatusResult(ctx context.Context, node nodeR
 	}
 	agent := s.agents.presentAgent(record)
 	agentStatus := toString(agent["status"])
+	requiresXray := nodeHasVlessReality(node)
 	serviceStatus := toString(agent["last_service_status"])
 	message := toString(agent["last_service_message"])
+	if requiresXray && !protocolModeHasHysteria2(node.ProtocolMode) {
+		serviceStatus = toString(agent["xray_service_status"])
+		message = toString(agent["xray_service_message"])
+	} else if requiresXray {
+		if xrayStatus := toString(agent["xray_service_status"]); xrayStatus != "" && xrayStatus != "running" {
+			message = strings.TrimSpace(message + "\nXray 状态：" + xrayStatus + "\n" + toString(agent["xray_service_message"]))
+		}
+	}
 	if strings.TrimSpace(message) == "" {
 		if agentStatus == agentStatusOnline {
 			message = "Agent 已在线，但尚未回传详细状态"
@@ -2698,6 +2979,9 @@ func (s *hysteriaService) buildAgentStatusResult(ctx context.Context, node nodeR
 	exitCode := 1
 	if agentStatus == agentStatusOnline && serviceStatus == "running" {
 		exitCode = 0
+		if requiresXray && toString(agent["xray_service_status"]) != "running" {
+			exitCode = 1
+		}
 	}
 	return map[string]any{"command": "agent:status", "output": message, "exitCode": exitCode}
 }
@@ -2725,6 +3009,13 @@ func (s *hysteriaService) buildConfigTaskPayload(ctx context.Context, node nodeR
 	authURL := s.buildAuthBackendURL(node, apiBaseURL)
 	payload := map[string]any{
 		"config_base64": base64.StdEncoding.EncodeToString([]byte(buildHysteriaConfig(node, users, authURL))),
+	}
+	if nodeHasVlessReality(node) {
+		xrayConfig, err := buildXrayRealityConfig(node, users)
+		if err != nil {
+			return nil, err
+		}
+		payload["xray_config_base64"] = base64.StdEncoding.EncodeToString([]byte(xrayConfig))
 	}
 	if s.usesLocalNodeAuth(node) {
 		localAuthPayload, err := s.buildLocalAuthTaskPayload(ctx, node)
@@ -2946,22 +3237,52 @@ func (s *hysteriaService) buildAgentUpgradeInstruction(record map[string]any, pa
 	}
 }
 
-func (s *hysteriaService) buildUninstallCommand(node nodeRecord) string {
-	commands := []string{
-		"set -e",
-		"systemctl disable --now " + shellQuote(defaultString(node.AgentServiceName, "mxinhy-agent")) + " >/dev/null 2>&1 || true",
-		"rm -f " + shellQuote("/etc/systemd/system/"+defaultString(node.AgentServiceName, "mxinhy-agent")+".service"),
-		"rm -f " + shellQuote(defaultString(node.AgentInstallPath, "/usr/local/bin/mxinhy-agent")),
-		"rm -f " + shellQuote(defaultString(node.AgentConfigPath, "/etc/mxinhy-agent.json")),
-		"systemctl daemon-reload || true",
-		"systemctl stop " + shellQuote(defaultString(node.ServiceName, "hysteria-server")) + " >/dev/null 2>&1 || true",
-		"bash <(curl -fsSL https://get.hy2.sh/) --remove || true",
-		"rm -f " + shellQuote(defaultString(node.ConfigPath, "/etc/hysteria/config.yaml")),
+// buildRuntimeUninstallCommand removes the protocol runtimes (Hysteria2 and/or Xray)
+// but keeps the agent alive so it can still report the task result.
+func (s *hysteriaService) buildRuntimeUninstallCommand(node nodeRecord) string {
+	commands := []string{"set -e"}
+	if protocolModeHasHysteria2(node.ProtocolMode) {
+		serviceName := defaultString(node.ServiceName, "hysteria-server")
+		commands = append(commands,
+			"systemctl stop "+shellQuote(serviceName)+" >/dev/null 2>&1 || true",
+			"systemctl disable "+shellQuote(serviceName)+" >/dev/null 2>&1 || true",
+			"bash <(curl -fsSL https://get.hy2.sh/) --remove >/dev/null 2>&1 || true",
+			"rm -f "+shellQuote(defaultString(node.ConfigPath, "/etc/hysteria/config.yaml")),
+		)
+		if normalizeTLSMode(node.TLSMode) == "self_signed" {
+			commands = append(commands,
+				"rm -f "+shellQuote(node.TLSCertPath),
+				"rm -f "+shellQuote(node.TLSKeyPath),
+			)
+		}
 	}
-	if normalizeTLSMode(node.TLSMode) == "self_signed" {
-		commands = append(commands, "rm -f "+shellQuote(node.TLSCertPath), "rm -f "+shellQuote(node.TLSKeyPath))
+	if nodeHasVlessReality(node) {
+		serviceName := defaultString(node.VlessServiceName, defaultVlessServiceName)
+		commands = append(commands,
+			"systemctl stop "+shellQuote(serviceName)+" >/dev/null 2>&1 || true",
+			"systemctl disable "+shellQuote(serviceName)+" >/dev/null 2>&1 || true",
+			"rm -f "+shellQuote("/etc/systemd/system/"+serviceName+".service"),
+			"rm -f "+shellQuote(defaultString(node.VlessConfigPath, defaultVlessConfigPath)),
+			"rm -f /usr/local/bin/xray",
+			"rm -rf /usr/local/share/xray",
+			"systemctl daemon-reload >/dev/null 2>&1 || true",
+		)
 	}
 	return strings.Join(commands, " && ")
+}
+
+// buildAgentSelfUninstallCommand removes the agent itself in a detached shell so the
+// panel still receives the previous task result.
+func buildAgentSelfUninstallCommand(node nodeRecord) string {
+	serviceName := defaultString(node.AgentServiceName, "mxinhy-agent")
+	removeScript := strings.Join([]string{
+		"systemctl disable --now " + shellQuote(serviceName) + " >/dev/null 2>&1 || true",
+		"rm -f " + shellQuote("/etc/systemd/system/"+serviceName+".service"),
+		"rm -f " + shellQuote(defaultString(node.AgentInstallPath, "/usr/local/bin/mxinhy-agent")),
+		"rm -f " + shellQuote(defaultString(node.AgentConfigPath, "/etc/mxinhy-agent.json")),
+		"systemctl daemon-reload >/dev/null 2>&1 || true",
+	}, " && ")
+	return "nohup sh -c " + shellQuote("sleep 2; "+removeScript) + " >/dev/null 2>&1 &"
 }
 
 func (s *hysteriaService) callTrafficStatsAPI(ctx context.Context, node nodeRecord, path string, method string, payload any) (map[string]any, error) {
@@ -3221,10 +3542,14 @@ func isUserSubscribable(user userRecord) bool {
 func scanNodeRecord(scanner interface{ Scan(...any) error }) (nodeRecord, error) {
 	var record nodeRecord
 	var agentEnabled, obfsEnabled, portHopEnabled int
+	var realityPrivateKey sql.NullString
 	err := scanner.Scan(
-		&record.ID, &record.CurrentNode, &record.DeployMode, &record.Name, &record.Host, &record.SSHPort, &record.SSHUsername, &record.SSHAuthType,
+		&record.ID, &record.CurrentNode, &record.DeployMode, &record.ProtocolMode, &record.Name, &record.Host, &record.SSHPort, &record.SSHUsername, &record.SSHAuthType,
 		&record.SSHPassword, &record.SSHPrivateKeyPath, &record.SudoPassword, &record.InstallScript, &record.ServiceName,
 		&record.ConfigPath, &record.ListenPort, &portHopEnabled, &record.PortHopRange, &record.PortHopIntervalSeconds,
+		&record.VlessListenPort, &record.VlessServiceName, &record.VlessConfigPath, &record.VlessAPIListen,
+		&record.RealityDest, &record.RealityServerNames, &realityPrivateKey, &record.RealityPublicKey, &record.RealityShortIDs,
+		&record.RealityFingerprint, &record.RealityFlow, &record.RealityXver,
 		&record.TrafficStatsListen, &record.TrafficStatsSecret, &record.TLSMode,
 		&record.TLSCertPath, &record.TLSKeyPath, &record.Domain, &record.ACMEEmail, &record.ObfsPassword, &obfsEnabled, &record.DisableLossCompensation, &record.MasqueradeURL,
 		&record.BandwidthUpMbps, &record.BandwidthDownMbps, &record.UDPBufferMB, &record.ManageMode, &agentEnabled, &record.AgentReportIntervalSeconds,
@@ -3234,12 +3559,15 @@ func scanNodeRecord(scanner interface{ Scan(...any) error }) (nodeRecord, error)
 	record.AgentEnabled = agentEnabled == 1
 	record.ObfsDisabled = obfsEnabled == 0
 	record.PortHopEnabled = portHopEnabled == 1
+	if realityPrivateKey.Valid {
+		record.RealityPrivateKey = realityPrivateKey.String
+	}
 	return record, err
 }
 
 func scanUserRecord(scanner interface{ Scan(...any) error }) (userRecord, error) {
 	var record userRecord
-	err := scanner.Scan(&record.ID, &record.PublicID, &record.NodeID, &record.Username, &record.AuthPassword, &record.Status, &record.QuotaGB, &record.UsedGB, &record.UsedBytes, &record.SpeedLimitMbps, &record.ExpiresAt, &record.CreatedAt, &record.UpdatedAt)
+	err := scanner.Scan(&record.ID, &record.PublicID, &record.NodeID, &record.Username, &record.AuthPassword, &record.VlessUUID, &record.Status, &record.QuotaGB, &record.UsedGB, &record.UsedBytes, &record.SpeedLimitMbps, &record.ExpiresAt, &record.CreatedAt, &record.UpdatedAt)
 	return record, err
 }
 
@@ -3301,10 +3629,14 @@ func normalizeManageMode(value string) string {
 }
 
 func normalizeDeployMode(value string) string {
-	if strings.TrimSpace(value) == "local" {
+	switch strings.TrimSpace(value) {
+	case "local":
 		return "local"
+	case "agent":
+		return "agent"
+	default:
+		return "ssh"
 	}
-	return "ssh"
 }
 
 func normalizeSSHAuthType(value string) string {

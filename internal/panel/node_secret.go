@@ -6,7 +6,7 @@ import (
 )
 
 func maskNodeSecrets(item map[string]any) {
-	for _, field := range []string{"ssh_password", "sudo_password", "traffic_stats_secret", "obfs_password"} {
+	for _, field := range []string{"ssh_password", "sudo_password", "traffic_stats_secret", "obfs_password", "reality_private_key"} {
 		item[field+"_saved"] = toString(item[field]) != "" || boolValue(item[field+"_saved"], false)
 		item[field] = ""
 	}
@@ -24,7 +24,7 @@ func (a *App) handleNodeSecret(w http.ResponseWriter, r *http.Request) {
 	}
 	field := r.URL.Query().Get("field")
 	switch field {
-	case "ssh_password", "sudo_password", "traffic_stats_secret", "obfs_password":
+	case "ssh_password", "sudo_password", "traffic_stats_secret", "obfs_password", "reality_private_key":
 	default:
 		writeError(w, 400, "不支持查看此字段")
 		return

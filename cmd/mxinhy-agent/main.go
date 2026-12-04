@@ -33,6 +33,7 @@ const agentLogPath = logDir + "/agent.log"
 const hysteriaLogPath = logDir + "/hysteria.log"
 const logSourceAgent = "agent"
 const logSourceService = "service"
+const logSourceXray = "xray"
 const heartbeatFailureGraceMultiplier = 3
 const defaultLocalAuthListen = "127.0.0.1:18081"
 const defaultLocalAuthStatePath = "/var/lib/mxinhy-agent/local-auth.json"
@@ -59,6 +60,11 @@ type config struct {
 	AgentServiceName        string              `json:"agent_service_name"`
 	AgentConfigPath         string              `json:"-"`
 	AgentInstallPath        string              `json:"-"`
+	ProtocolMode            string              `json:"protocol_mode"`
+	XrayServiceName         string              `json:"vless_service_name"`
+	XrayConfigPath          string              `json:"vless_config_path"`
+	XrayAPIListen           string              `json:"vless_api_listen"`
+	XrayListenPort          int                 `json:"vless_listen_port"`
 }
 
 type localAuthUser struct {
@@ -88,18 +94,20 @@ type registerPayload struct {
 }
 
 type heartbeatPayload struct {
-	SystemMetrics        *nodemonitor.Metrics      `json:"system_metrics,omitempty"`
-	CPUProtection        cpuProtectionConfig       `json:"cpu_protection"`
-	NodeID               int                       `json:"node_id"`
-	Version              string                    `json:"version"`
-	Target               string                    `json:"target"`
-	ServiceStatus        string                    `json:"service_status"`
-	ServiceMessageBase64 string                    `json:"service_message_base64"`
-	TotalRX              uint64                    `json:"total_rx"`
-	TotalTX              uint64                    `json:"total_tx"`
-	UserCount            int                       `json:"user_count"`
-	OnlineCount          int                       `json:"online_count"`
-	UserTraffic          map[string]trafficCounter `json:"user_traffic"`
+	SystemMetrics            *nodemonitor.Metrics      `json:"system_metrics,omitempty"`
+	CPUProtection            cpuProtectionConfig       `json:"cpu_protection"`
+	NodeID                   int                       `json:"node_id"`
+	Version                  string                    `json:"version"`
+	Target                   string                    `json:"target"`
+	ServiceStatus            string                    `json:"service_status"`
+	ServiceMessageBase64     string                    `json:"service_message_base64"`
+	XRayServiceStatus        string                    `json:"xray_service_status,omitempty"`
+	XRayServiceMessageBase64 string                    `json:"xray_service_message_base64,omitempty"`
+	TotalRX                  uint64                    `json:"total_rx"`
+	TotalTX                  uint64                    `json:"total_tx"`
+	UserCount                int                       `json:"user_count"`
+	OnlineCount              int                       `json:"online_count"`
+	UserTraffic              map[string]trafficCounter `json:"user_traffic"`
 }
 
 type heartbeatResponse struct {
@@ -166,11 +174,11 @@ type agent struct {
 	networkMu        sync.Mutex
 	watchdogNotifyCh chan struct{}
 	monitorMu        sync.RWMutex
-	latestMetrics  *nodemonitor.Metrics
-	cpuGuardCancel context.CancelFunc
-	cpuGuardDone   chan struct{}
-	cfg            config
-	client         *http.Client
+	latestMetrics    *nodemonitor.Metrics
+	cpuGuardCancel   context.CancelFunc
+	cpuGuardDone     chan struct{}
+	cfg              config
+	client           *http.Client
 
 	mu                   sync.Mutex
 	registered           bool
@@ -185,13 +193,15 @@ type agent struct {
 }
 
 type heartbeatSummary struct {
-	ServiceStatus  string
-	ServiceMessage string
-	TotalRX        uint64
-	TotalTX        uint64
-	UserCount      int
-	OnlineCount    int
-	UserTraffic    map[string]trafficCounter
+	ServiceStatus      string
+	ServiceMessage     string
+	XRayServiceStatus  string
+	XRayServiceMessage string
+	TotalRX            uint64
+	TotalTX            uint64
+	UserCount          int
+	OnlineCount        int
+	UserTraffic        map[string]trafficCounter
 }
 
 type trafficCounter struct {
@@ -541,7 +551,7 @@ func (a *agent) register() error {
 	payload := registerPayload{
 		NodeID:       a.cfg.NodeID,
 		Version:      agentVersion,
-		Capabilities: []string{"service", "logs", "traffic", "streams", "config", "kick_clients", "local_auth", "system_monitor"},
+		Capabilities: []string{"service", "logs", "traffic", "streams", "config", "kick_clients", "local_auth", "system_monitor", "xray"},
 	}
 
 	return a.postJSON("/agent/register", payload, nil)
@@ -550,18 +560,20 @@ func (a *agent) register() error {
 func (a *agent) sendHeartbeat() error {
 	summary := a.collectHeartbeatSummary()
 	payload := heartbeatPayload{
-		SystemMetrics:        a.monitoringSnapshot(),
-		CPUProtection:        a.cfg.CPUProtection,
-		NodeID:               a.cfg.NodeID,
-		Version:              agentVersion,
-		Target:               agentBinaryTarget(),
-		ServiceStatus:        summary.ServiceStatus,
-		ServiceMessageBase64: base64.StdEncoding.EncodeToString([]byte(summary.ServiceMessage)),
-		TotalRX:              summary.TotalRX,
-		TotalTX:              summary.TotalTX,
-		UserCount:            summary.UserCount,
-		OnlineCount:          summary.OnlineCount,
-		UserTraffic:          summary.UserTraffic,
+		SystemMetrics:            a.monitoringSnapshot(),
+		CPUProtection:            a.cfg.CPUProtection,
+		NodeID:                   a.cfg.NodeID,
+		Version:                  agentVersion,
+		Target:                   agentBinaryTarget(),
+		ServiceStatus:            summary.ServiceStatus,
+		ServiceMessageBase64:     base64.StdEncoding.EncodeToString([]byte(summary.ServiceMessage)),
+		XRayServiceStatus:        summary.XRayServiceStatus,
+		XRayServiceMessageBase64: base64.StdEncoding.EncodeToString([]byte(summary.XRayServiceMessage)),
+		TotalRX:                  summary.TotalRX,
+		TotalTX:                  summary.TotalTX,
+		UserCount:                summary.UserCount,
+		OnlineCount:              summary.OnlineCount,
+		UserTraffic:              summary.UserTraffic,
 	}
 
 	var response heartbeatResponse
@@ -702,25 +714,55 @@ func (a *agent) executeTask(task task) commandResult {
 		return a.kickClients(task.Payload)
 	case 13:
 		return a.syncLocalAuth(task.Payload)
+	case 14:
+		return a.runScriptTask(task.Payload, "install")
+	case 15:
+		return a.applyXrayConfig(task.Payload)
+	case 16:
+		return a.fetchXrayStats(task.Payload)
+	case 17:
+		return a.runScriptTask(task.Payload, "uninstall")
 	default:
 		return commandResult{ExitCode: 1, Output: "unsupported opcode", Data: map[string]string{"error": "unsupported opcode"}}
 	}
 }
 
+func (a *agent) runScriptTask(payload map[string]interface{}, kind string) commandResult {
+	script := strings.TrimSpace(stringFromPayload(payload, "script", ""))
+	label := strings.TrimSpace(stringFromPayload(payload, "label", ""))
+	if label == "" {
+		label = "runtime"
+	}
+	if script == "" {
+		return commandResult{ExitCode: 1, Output: "脚本内容为空，请回到面板重新下发任务", Data: map[string]string{"error": "empty script"}}
+	}
+	output, err := runCommandWithTimeout(script, 240*time.Second)
+	exitCode := 0
+	if err != nil {
+		exitCode = exitCodeFromErr(err)
+		if strings.TrimSpace(output) == "" {
+			output = err.Error()
+		}
+	}
+	writeLog("info", "runtime %s task finished: label=%s exit=%d", kind, label, exitCode)
+	return commandResult{ExitCode: exitCode, Output: trimOutput(output), Data: map[string]interface{}{"label": label}}
+}
+
 func (a *agent) collectHeartbeatSummary() heartbeatSummary {
 	serviceStatus, serviceMessage := a.currentServiceStatus()
+	summary := heartbeatSummary{ServiceStatus: serviceStatus, ServiceMessage: serviceMessage}
+	if a.protocolHasVless() {
+		summary.XRayServiceStatus, summary.XRayServiceMessage = a.currentXrayStatus()
+	}
+
 	trafficData, err := a.fetchTrafficPayload(false)
 	if err != nil {
-		return heartbeatSummary{
-			ServiceStatus:  serviceStatus,
-			ServiceMessage: serviceMessage,
-		}
+		return summary
 	}
 
 	var totalRX uint64
 	var totalTX uint64
 	userTraffic := make(map[string]trafficCounter, len(trafficData))
-	userCount := 0
 	for username, item := range trafficData {
 		if stats, ok := item.(map[string]interface{}); ok {
 			rx := numberFromAny(stats["rx"])
@@ -728,32 +770,17 @@ func (a *agent) collectHeartbeatSummary() heartbeatSummary {
 			totalRX += uint64(rx)
 			totalTX += uint64(tx)
 			userTraffic[username] = trafficCounter{RX: rx, TX: tx}
-			userCount++
 		}
 	}
+	summary.TotalRX = totalRX
+	summary.TotalTX = totalTX
+	summary.UserCount = len(userTraffic)
+	summary.UserTraffic = userTraffic
 
-	onlinePayload, err := a.fetchOnlinePayload()
-	if err != nil {
-		return heartbeatSummary{
-			ServiceStatus:  serviceStatus,
-			ServiceMessage: serviceMessage,
-			TotalRX:        totalRX,
-			TotalTX:        totalTX,
-			UserCount:      userCount,
-			OnlineCount:    0,
-			UserTraffic:    userTraffic,
-		}
+	if onlinePayload, onlineErr := a.fetchOnlinePayload(); onlineErr == nil {
+		summary.OnlineCount = len(onlinePayload)
 	}
-
-	return heartbeatSummary{
-		ServiceStatus:  serviceStatus,
-		ServiceMessage: serviceMessage,
-		TotalRX:        totalRX,
-		TotalTX:        totalTX,
-		UserCount:      userCount,
-		OnlineCount:    len(onlinePayload),
-		UserTraffic:    userTraffic,
-	}
+	return summary
 }
 
 func (a *agent) currentServiceStatus() (string, string) {
@@ -790,8 +817,10 @@ func (a *agent) serviceAction(action string, refreshSummary bool) commandResult 
 			return commandResult{ExitCode: 1, Output: "无法保存服务运行设置，请重试"}
 		}
 	}
-	if err := a.ensureServiceFileLogging(); err != nil {
-		return commandResult{ExitCode: 1, Output: err.Error()}
+	if a.protocolHasHysteria() {
+		if err := a.ensureServiceFileLogging(); err != nil {
+			return commandResult{ExitCode: 1, Output: err.Error()}
+		}
 	}
 
 	allowed := map[string]bool{
@@ -804,17 +833,24 @@ func (a *agent) serviceAction(action string, refreshSummary bool) commandResult 
 		return commandResult{ExitCode: 1, Output: "unsupported service action"}
 	}
 
-	command := "systemctl " + action + " " + shellQuote(a.cfg.ServiceName)
-	if action == "status" {
-		command = "systemctl status " + shellQuote(a.cfg.ServiceName) + " --no-pager --lines=20"
-	}
-	output, err := runCommand(command)
 	exitCode := 0
-	if err != nil {
-		exitCode = exitCodeFromErr(err)
-		output = strings.TrimSpace(output)
-		if output == "" {
-			output = err.Error()
+	outputs := make([]string, 0, 2)
+	for _, unit := range a.serviceUnits() {
+		command := "systemctl " + action + " " + shellQuote(unit)
+		if action == "status" {
+			command = "systemctl status " + shellQuote(unit) + " --no-pager --lines=20"
+		}
+		output, err := runCommand(command)
+		if err != nil {
+			if exitCode == 0 {
+				exitCode = exitCodeFromErr(err)
+			}
+			if strings.TrimSpace(output) == "" {
+				output = err.Error()
+			}
+		}
+		if trimmed := strings.TrimSpace(output); trimmed != "" {
+			outputs = append(outputs, trimmed)
 		}
 	}
 
@@ -823,13 +859,33 @@ func (a *agent) serviceAction(action string, refreshSummary bool) commandResult 
 		serviceStatus, serviceMessage := a.currentServiceStatus()
 		data["service_status"] = serviceStatus
 		data["service_message"] = serviceMessage
+		if a.protocolHasVless() {
+			xrayStatus, xrayMessage := a.currentXrayStatus()
+			data["xray_service_status"] = xrayStatus
+			data["xray_service_message"] = xrayMessage
+		}
 	}
 
 	return commandResult{
 		ExitCode: exitCode,
-		Output:   trimOutput(output),
+		Output:   trimOutput(strings.Join(outputs, "\n")),
 		Data:     data,
 	}
+}
+
+// serviceUnits lists the systemd units this node runs according to its protocol mode.
+func (a *agent) serviceUnits() []string {
+	units := make([]string, 0, 2)
+	if a.protocolHasHysteria() {
+		units = append(units, a.cfg.ServiceName)
+	}
+	if a.protocolHasVless() {
+		units = append(units, a.xrayServiceName())
+	}
+	if len(units) == 0 {
+		units = append(units, a.cfg.ServiceName)
+	}
+	return units
 }
 
 func (a *agent) fetchLogs(lines int, source string) commandResult {
@@ -841,6 +897,24 @@ func (a *agent) fetchLogs(lines int, source string) commandResult {
 	}
 
 	source = normalizeLogSource(source)
+	if source == logSourceXray {
+		output, err := runCommand(fmt.Sprintf("journalctl -u %s -n %d --no-pager 2>/dev/null", shellQuote(a.xrayServiceName()), lines))
+		exitCode := 0
+		if err != nil {
+			exitCode = exitCodeFromErr(err)
+			if strings.TrimSpace(output) == "" {
+				output = "无法读取 Xray 日志，请确认 xray 服务已安装并运行"
+			}
+		}
+		return commandResult{
+			ExitCode: exitCode,
+			Output:   trimRecentOutput(output),
+			Data: map[string]interface{}{
+				"logs":   trimRecentOutput(output),
+				"source": source,
+			},
+		}
+	}
 	logPath := agentLogPath
 	if source == logSourceService {
 		if err := a.ensureServiceFileLogging(); err != nil {
@@ -943,8 +1017,12 @@ func normalizePanelAPIBaseURL(raw string) (string, error) {
 }
 
 func normalizeLogSource(source string) string {
-	if strings.EqualFold(strings.TrimSpace(source), logSourceAgent) {
+	trimmed := strings.ToLower(strings.TrimSpace(source))
+	if trimmed == logSourceAgent {
 		return logSourceAgent
+	}
+	if trimmed == logSourceXray {
+		return logSourceXray
 	}
 	return logSourceService
 }
@@ -1110,6 +1188,34 @@ func (a *agent) kickClients(taskPayload map[string]interface{}) commandResult {
 }
 
 func (a *agent) writeConfig(taskPayload map[string]interface{}) commandResult {
+	outputs := make([]string, 0, 2)
+	if a.protocolHasHysteria() {
+		result := a.writeHysteriaConfig(taskPayload)
+		if result.ExitCode != 0 {
+			return result
+		}
+		outputs = append(outputs, result.Output)
+	}
+	if a.protocolHasVless() {
+		result := a.applyXrayConfig(taskPayload)
+		if result.ExitCode != 0 {
+			return result
+		}
+		outputs = append(outputs, result.Output)
+	}
+	if len(outputs) == 0 {
+		return commandResult{ExitCode: 0, Output: "no runtime configured for this node"}
+	}
+	return commandResult{
+		ExitCode: 0,
+		Output:   strings.Join(outputs, "; "),
+		Data: map[string]interface{}{
+			"protocol_mode": strings.TrimSpace(a.cfg.ProtocolMode),
+		},
+	}
+}
+
+func (a *agent) writeHysteriaConfig(taskPayload map[string]interface{}) commandResult {
 	if err := a.ensureServiceFileLogging(); err != nil {
 		return commandResult{ExitCode: 1, Output: err.Error()}
 	}
@@ -1389,6 +1495,9 @@ func parseLocalAuthTime(value string) (time.Time, bool) {
 }
 
 func (a *agent) fetchOnlinePayload() (map[string]int, error) {
+	if !a.protocolHasHysteria() {
+		return map[string]int{}, nil
+	}
 	payload, err := a.fetchStatsJSON("/online")
 	if err != nil {
 		return nil, err
@@ -1403,11 +1512,52 @@ func (a *agent) fetchOnlinePayload() (map[string]int, error) {
 }
 
 func (a *agent) fetchTrafficPayload(clear bool) (map[string]interface{}, error) {
-	path := "/traffic"
-	if clear {
-		path = "/traffic?clear=1"
+	result := map[string]interface{}{}
+	hasAny := false
+	var hysteriaErr error
+	if a.protocolHasHysteria() {
+		path := "/traffic"
+		if clear {
+			path = "/traffic?clear=1"
+		}
+		payload, err := a.fetchStatsJSON(path)
+		if err != nil {
+			hysteriaErr = err
+		} else {
+			result = payload
+			hasAny = true
+		}
 	}
-	return a.fetchStatsJSON(path)
+	if a.protocolHasVless() {
+		xrayTraffic, err := a.xrayTrafficMap(clear)
+		if err != nil {
+			if !hasAny && hysteriaErr == nil {
+				return nil, err
+			}
+		} else {
+			for username, raw := range xrayTraffic {
+				counters, ok := raw.(map[string]interface{})
+				if !ok {
+					continue
+				}
+				if existing, exists := result[username].(map[string]interface{}); exists {
+					existing["rx"] = numberFromAny(existing["rx"]) + numberFromAny(counters["rx"])
+					existing["tx"] = numberFromAny(existing["tx"]) + numberFromAny(counters["tx"])
+					result[username] = existing
+					continue
+				}
+				result[username] = counters
+			}
+			hasAny = true
+		}
+	}
+	if !hasAny {
+		if hysteriaErr != nil {
+			return nil, hysteriaErr
+		}
+		return nil, errors.New("no traffic source available for this node")
+	}
+	return result, nil
 }
 
 func (a *agent) fetchStatsJSON(path string) (map[string]interface{}, error) {
@@ -1559,7 +1709,11 @@ func normalizeStatsURL(listen string) string {
 }
 
 func runCommand(command string) (string, error) {
-	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	return runCommandWithTimeout(command, 15*time.Second)
+}
+
+func runCommandWithTimeout(command string, timeout time.Duration) (string, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), timeout)
 	defer cancel()
 
 	cmd := exec.CommandContext(ctx, "bash", "-lc", command)
