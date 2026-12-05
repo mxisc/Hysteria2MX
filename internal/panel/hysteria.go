@@ -838,8 +838,44 @@ func renderClashSubscriptionEntries(entries []subscriptionEntry) string {
 		builder.WriteString("      - " + yamlQuote(name) + "\n")
 	}
 	builder.WriteString("rules:\n")
+	appendClashNodeDirectRules(&builder, entries)
 	builder.WriteString("  - MATCH,PROXY\n")
 	return builder.String()
+}
+
+// appendClashNodeDirectRules emits explicit DIRECT rules for every proxy node host
+// so transparent proxy / TUN clients never route node-bound traffic back through the tunnel.
+func appendClashNodeDirectRules(builder *strings.Builder, entries []subscriptionEntry) {
+	seen := make(map[string]struct{}, len(entries)*2)
+	addHost := func(raw string) {
+		host := strings.Trim(strings.TrimSpace(raw), "[]")
+		if host == "" || strings.ContainsAny(host, ", \t\r\n") {
+			return
+		}
+		key := strings.ToLower(host)
+		if _, exists := seen[key]; exists {
+			return
+		}
+		seen[key] = struct{}{}
+		if ip := net.ParseIP(host); ip != nil {
+			if ip4 := ip.To4(); ip4 != nil {
+				builder.WriteString("  - IP-CIDR," + ip4.String() + "/32,DIRECT,no-resolve\n")
+				return
+			}
+			builder.WriteString("  - IP-CIDR6," + ip.String() + "/128,DIRECT,no-resolve\n")
+			return
+		}
+		builder.WriteString("  - DOMAIN," + key + ",DIRECT\n")
+	}
+
+	for _, entry := range entries {
+		if nodeHasHysteria2(entry.Node) {
+			addHost(subscriptionServerHost(entry.Node))
+		}
+		if nodeHasVlessReality(entry.Node) {
+			addHost(vlessRealityConnectHost(entry.Node))
+		}
+	}
 }
 
 func appendHysteria2ClashProxy(builder *strings.Builder, name string, node nodeRecord, user userRecord) {
@@ -2823,15 +2859,17 @@ func (s *hysteriaService) logs(ctx context.Context, nodeID int64, source string)
 	}
 	if source == "xray" {
 		serviceName := defaultString(node.VlessServiceName, defaultVlessServiceName)
-		return s.remote.run(*node, fmt.Sprintf("journalctl -u %s -n 50 --no-pager 2>/dev/null || echo \"Xray 日志不可用，请确认 xray 服务已安装并运行\"", shellQuote(serviceName)), "")
+		cmd := fmt.Sprintf(`if out=$(journalctl -u %s -n 500 --no-pager 2>/dev/null); then printf '%%s\n' "$out" | awk 'index($0, "[api -> api]") == 0' | tail -n 50; else echo "Xray 日志不可用，请确认 xray 服务已安装并运行"; fi`, shellQuote(serviceName))
+		return s.remote.run(*node, cmd, "")
 	}
 	if !nodeHasHysteria2(*node) && nodeHasVlessReality(*node) {
 		serviceName := defaultString(node.VlessServiceName, defaultVlessServiceName)
-		return s.remote.run(*node, fmt.Sprintf("journalctl -u %s -n 50 --no-pager 2>/dev/null || echo \"Xray 日志不可用，请确认 xray 服务已安装并运行\"", shellQuote(serviceName)), "")
+		cmd := fmt.Sprintf(`if out=$(journalctl -u %s -n 500 --no-pager 2>/dev/null); then printf '%%s\n' "$out" | awk 'index($0, "[api -> api]") == 0' | tail -n 50; else echo "Xray 日志不可用，请确认 xray 服务已安装并运行"; fi`, shellQuote(serviceName))
+		return s.remote.run(*node, cmd, "")
 	}
 	if nodeHasHysteria2(*node) && nodeHasVlessReality(*node) {
 		serviceName := defaultString(node.VlessServiceName, defaultVlessServiceName)
-		cmd := fmt.Sprintf("echo '[Hysteria2]'; tail -n 30 /var/log/mxinhy-agent/hysteria.log 2>/dev/null || echo 'Hysteria2 日志尚未生成'; echo ''; echo '[Xray / VLESS]'; journalctl -u %s -n 30 --no-pager 2>/dev/null || echo 'Xray 日志不可用'", shellQuote(serviceName))
+		cmd := fmt.Sprintf(`echo '[Hysteria2]'; tail -n 30 /var/log/mxinhy-agent/hysteria.log 2>/dev/null || echo 'Hysteria2 日志尚未生成'; echo ''; echo '[Xray / VLESS]'; if out=$(journalctl -u %s -n 300 --no-pager 2>/dev/null); then printf '%%s\n' "$out" | awk 'index($0, "[api -> api]") == 0' | tail -n 30; else echo 'Xray 日志不可用'; fi`, shellQuote(serviceName))
 		return s.remote.run(*node, cmd, "")
 	}
 	return s.remote.run(*node, `tail -n 50 /var/log/mxinhy-agent/hysteria.log 2>/dev/null || echo "节点日志文件尚未生成，请先通过 Agent 重新下发配置或重启服务以启用文件日志"`, "")

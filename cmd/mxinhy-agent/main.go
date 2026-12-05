@@ -27,7 +27,7 @@ import (
 	"time"
 )
 
-const agentVersion = "0.1.11"
+const agentVersion = "0.1.12"
 const logDir = "/var/log/mxinhy-agent"
 const agentLogPath = logDir + "/agent.log"
 const hysteriaLogPath = logDir + "/hysteria.log"
@@ -1044,13 +1044,42 @@ func (a *agent) fetchLogs(lines int, source string) commandResult {
 	}
 }
 
+func filterXrayJournalOutput(raw string, maxLines int) string {
+	normalized := strings.ReplaceAll(raw, "\r\n", "\n")
+	rawLines := strings.Split(normalized, "\n")
+	filtered := make([]string, 0, len(rawLines))
+	for _, line := range rawLines {
+		trimmed := strings.TrimSpace(line)
+		if trimmed == "" || strings.Contains(trimmed, "[api -> api]") {
+			continue
+		}
+		filtered = append(filtered, line)
+	}
+	if maxLines > 0 && len(filtered) > maxLines {
+		filtered = filtered[len(filtered)-maxLines:]
+	}
+	return strings.Join(filtered, "\n")
+}
+
 func (a *agent) fetchXrayLogs(lines int, source string) commandResult {
-	output, err := runCommand(fmt.Sprintf("journalctl -u %s -n %d --no-pager 2>/dev/null", shellQuote(a.xrayServiceName()), lines))
+	fetchLines := lines * 10
+	if fetchLines < 200 {
+		fetchLines = 200
+	}
+	if fetchLines > 3000 {
+		fetchLines = 3000
+	}
+	output, err := runCommand(fmt.Sprintf("journalctl -u %s -n %d --no-pager 2>/dev/null", shellQuote(a.xrayServiceName()), fetchLines))
 	exitCode := 0
 	if err != nil {
 		exitCode = exitCodeFromErr(err)
 		if strings.TrimSpace(output) == "" {
 			output = "无法读取 Xray 日志，请确认 xray 服务已安装并运行"
+		}
+	} else {
+		output = filterXrayJournalOutput(output, lines)
+		if strings.TrimSpace(output) == "" {
+			output = "暂无代理运行日志（已自动过滤内部统计 API 轮询日志）"
 		}
 	}
 	return commandResult{
@@ -1068,9 +1097,26 @@ func (a *agent) fetchDualServiceLogs(lines int) commandResult {
 	if half < 10 {
 		half = 10
 	}
+	xrayFetchLines := half * 10
+	if xrayFetchLines < 200 {
+		xrayFetchLines = 200
+	}
+	if xrayFetchLines > 2000 {
+		xrayFetchLines = 2000
+	}
 	_ = a.ensureServiceFileLogging()
 	hyOut, _ := runCommand(fmt.Sprintf("tail -n %d %s 2>/dev/null || echo 'Hysteria2 日志尚未生成'", half, shellQuote(hysteriaLogPath)))
-	xrayOut, _ := runCommand(fmt.Sprintf("journalctl -u %s -n %d --no-pager 2>/dev/null || echo 'Xray 日志不可用'", shellQuote(a.xrayServiceName()), half))
+	xrayOut, xrayErr := runCommand(fmt.Sprintf("journalctl -u %s -n %d --no-pager 2>/dev/null", shellQuote(a.xrayServiceName()), xrayFetchLines))
+	if xrayErr != nil {
+		if strings.TrimSpace(xrayOut) == "" {
+			xrayOut = "Xray 日志不可用"
+		}
+	} else {
+		xrayOut = filterXrayJournalOutput(xrayOut, half)
+		if strings.TrimSpace(xrayOut) == "" {
+			xrayOut = "暂无代理运行日志（已自动过滤内部统计 API 轮询日志）"
+		}
+	}
 	combined := "[Hysteria2]\n" + strings.TrimSpace(hyOut) + "\n\n[Xray / VLESS]\n" + strings.TrimSpace(xrayOut)
 	return commandResult{
 		ExitCode: 0,

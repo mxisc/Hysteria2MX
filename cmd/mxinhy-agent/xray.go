@@ -49,9 +49,47 @@ func defaultStringValue(value string, fallback string) string {
 	return trimmed
 }
 
+type xrayStatValue int64
+
+func (v *xrayStatValue) UnmarshalJSON(data []byte) error {
+	trimmed := strings.TrimSpace(string(data))
+	if trimmed == "" || trimmed == "null" {
+		*v = 0
+		return nil
+	}
+	if strings.HasPrefix(trimmed, `"`) {
+		var strVal string
+		if err := json.Unmarshal([]byte(trimmed), &strVal); err != nil {
+			return err
+		}
+		strVal = strings.TrimSpace(strVal)
+		if strVal == "" {
+			*v = 0
+			return nil
+		}
+		parsed, err := strconv.ParseInt(strVal, 10, 64)
+		if err != nil {
+			return err
+		}
+		*v = xrayStatValue(parsed)
+		return nil
+	}
+	var intVal int64
+	if err := json.Unmarshal([]byte(trimmed), &intVal); err == nil {
+		*v = xrayStatValue(intVal)
+		return nil
+	}
+	var floatVal float64
+	if err := json.Unmarshal([]byte(trimmed), &floatVal); err != nil {
+		return err
+	}
+	*v = xrayStatValue(int64(floatVal))
+	return nil
+}
+
 type xrayStatEntry struct {
-	Name  string `json:"name"`
-	Value string `json:"value"`
+	Name  string        `json:"name"`
+	Value xrayStatValue `json:"value"`
 }
 
 type xrayStatsResponse struct {
@@ -78,15 +116,15 @@ func parseXrayUserStats(raw []byte) (map[string]map[string]int64, error) {
 		if username == "" {
 			continue
 		}
-		value, err := strconv.ParseInt(strings.TrimSpace(entry.Value), 10, 64)
-		if err != nil || value < 0 {
+		if parts[2] != "traffic" {
+			continue
+		}
+		value := int64(entry.Value)
+		if value < 0 {
 			value = 0
 		}
 		if users[username] == nil {
 			users[username] = map[string]int64{"rx": 0, "tx": 0}
-		}
-		if parts[2] != "traffic" {
-			continue
 		}
 		switch parts[3] {
 		case "uplink":
@@ -218,6 +256,7 @@ func (a *agent) xrayTrafficMap(reset bool) (map[string]interface{}, error) {
 	}
 	counters, err := parseXrayUserStats([]byte(output))
 	if err != nil {
+		writeLog("warn", "xray statsquery parse failed: %v", err)
 		return nil, err
 	}
 	traffic := make(map[string]interface{}, len(counters))
