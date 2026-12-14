@@ -2293,29 +2293,97 @@ func (s *hysteriaService) enforceRealtimeTrafficQuota(ctx context.Context, nodeI
 	if err != nil || node == nil {
 		return err
 	}
-	suspendedUsers := make([]string, 0)
+	return s.enforceRealtimeTrafficQuotaForNode(ctx, *node, payload)
+}
+
+func (s *hysteriaService) enforceRealtimeTrafficQuotaForNode(ctx context.Context, node nodeRecord, payload map[string]any) error {
+	if s == nil || s.db == nil || len(payload) == 0 {
+		return nil
+	}
+
+	statsByUser := make(map[string]map[string]any, len(payload))
+	usernames := make([]string, 0, len(payload))
 	for username, raw := range payload {
 		stats, ok := raw.(map[string]any)
-		if !ok {
+		if !ok || strings.TrimSpace(username) == "" {
 			continue
 		}
-		user, err := s.findStoredUserByNodeAndUsername(ctx, nodeID, username)
-		if err != nil || user == nil {
-			continue
+		statsByUser[username] = stats
+		usernames = append(usernames, username)
+	}
+	if len(usernames) == 0 {
+		return nil
+	}
+
+	const batchSize = 500
+	suspendedIDs := make([]int64, 0)
+	suspendedUsers := make([]string, 0)
+
+	for start := 0; start < len(usernames); start += batchSize {
+		end := start + batchSize
+		if end > len(usernames) {
+			end = len(usernames)
 		}
-		if normalizeUserStatus(user.Status) != "active" || user.QuotaGB <= 0 {
-			continue
+		chunk := usernames[start:end]
+		placeholders := strings.TrimRight(strings.Repeat("?,", len(chunk)), ",")
+		args := make([]any, 0, 1+len(chunk))
+		args = append(args, node.ID)
+		for _, username := range chunk {
+			args = append(args, username)
 		}
-		if liveUsedBytesForUser(*user, stats) < gigabytesToBytes(user.QuotaGB) {
-			continue
+
+		rows, err := s.db.QueryContext(ctx, `
+			SELECT id, username, status, quota_gb, used_bytes
+			FROM hysteria_users
+			WHERE node_id = ? AND status = 'active' AND quota_gb > 0 AND username IN (`+placeholders+`)`, args...)
+		if err != nil {
+			return err
 		}
-		if _, err := s.db.ExecContext(ctx, `UPDATE hysteria_users SET status = 'suspended' WHERE id = ?`, user.ID); err == nil {
-			suspendedUsers = append(suspendedUsers, username)
+
+		for rows.Next() {
+			var user userRecord
+			if scanErr := rows.Scan(&user.ID, &user.Username, &user.Status, &user.QuotaGB, &user.UsedBytes); scanErr != nil {
+				_ = rows.Close()
+				return scanErr
+			}
+			stats, ok := statsByUser[user.Username]
+			if !ok {
+				continue
+			}
+			if liveUsedBytesForUser(user, stats) < gigabytesToBytes(user.QuotaGB) {
+				continue
+			}
+			suspendedIDs = append(suspendedIDs, user.ID)
+			suspendedUsers = append(suspendedUsers, user.Username)
+		}
+		if rowsErr := rows.Err(); rowsErr != nil {
+			_ = rows.Close()
+			return rowsErr
+		}
+		_ = rows.Close()
+	}
+
+	if len(suspendedIDs) > 0 {
+		for start := 0; start < len(suspendedIDs); start += batchSize {
+			end := start + batchSize
+			if end > len(suspendedIDs) {
+				end = len(suspendedIDs)
+			}
+			chunk := suspendedIDs[start:end]
+			placeholders := strings.TrimRight(strings.Repeat("?,", len(chunk)), ",")
+			args := make([]any, 0, len(chunk))
+			for _, id := range chunk {
+				args = append(args, id)
+			}
+			if _, err := s.db.ExecContext(ctx, `UPDATE hysteria_users SET status = 'suspended' WHERE id IN (`+placeholders+`)`, args...); err != nil {
+				return err
+			}
 		}
 	}
+
 	suspendedUsers = uniqueTrimmedStrings(suspendedUsers)
 	if len(suspendedUsers) > 0 {
-		s.queueLocalAuthRefresh(ctx, *node, suspendedUsers)
+		s.queueLocalAuthRefresh(ctx, node, suspendedUsers)
 	}
 	return nil
 }

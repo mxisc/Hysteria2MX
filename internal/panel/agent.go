@@ -12,6 +12,7 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -20,7 +21,7 @@ const (
 	agentStatusOnline   = "online"
 	agentStatusOffline  = "offline"
 	agentStatusError    = "error"
-	currentAgentVersion = "0.1.12"
+	currentAgentVersion = "0.1.13"
 
 	taskStatusPending = "pending"
 	taskStatusRunning = "running"
@@ -50,12 +51,59 @@ const (
 )
 
 type agentService struct {
-	db  *sql.DB
-	cfg *Config
+	db          *sql.DB
+	cfg         *Config
+	waiterMu    sync.Mutex
+	taskWaiters map[int64][]chan struct{}
 }
 
 func newAgentService(db *sql.DB, cfg *Config) *agentService {
-	return &agentService{db: db, cfg: cfg}
+	return &agentService{
+		db:          db,
+		cfg:         cfg,
+		taskWaiters: make(map[int64][]chan struct{}),
+	}
+}
+
+func (s *agentService) registerTaskWaiter(taskID int64) (chan struct{}, func()) {
+	ch := make(chan struct{})
+	s.waiterMu.Lock()
+	if s.taskWaiters == nil {
+		s.taskWaiters = make(map[int64][]chan struct{})
+	}
+	s.taskWaiters[taskID] = append(s.taskWaiters[taskID], ch)
+	s.waiterMu.Unlock()
+
+	cleanup := func() {
+		s.waiterMu.Lock()
+		waiters := s.taskWaiters[taskID]
+		for i, w := range waiters {
+			if w == ch {
+				waiters = append(waiters[:i], waiters[i+1:]...)
+				break
+			}
+		}
+		if len(waiters) == 0 {
+			delete(s.taskWaiters, taskID)
+		} else {
+			s.taskWaiters[taskID] = waiters
+		}
+		s.waiterMu.Unlock()
+	}
+	return ch, cleanup
+}
+
+func (s *agentService) notifyTaskWaiters(taskID int64) {
+	if s == nil {
+		return
+	}
+	s.waiterMu.Lock()
+	waiters := s.taskWaiters[taskID]
+	delete(s.taskWaiters, taskID)
+	s.waiterMu.Unlock()
+	for _, ch := range waiters {
+		close(ch)
+	}
 }
 
 func (s *agentService) ensureAgentRecordForNode(ctx context.Context, node nodeRecord) (map[string]any, error) {
@@ -392,13 +440,12 @@ func (s *agentService) pullTask(ctx context.Context, record map[string]any) (map
 		return nil, err
 	}
 
-	_, err = s.db.ExecContext(ctx, `UPDATE agent_tasks SET status=?, started_at=NOW(), updated_at=CURRENT_TIMESTAMP WHERE id=? AND status=?`, taskStatusRunning, task["id"], taskStatusPending)
+	res, err := s.db.ExecContext(ctx, `UPDATE agent_tasks SET status=?, started_at=NOW(), updated_at=CURRENT_TIMESTAMP WHERE id=? AND status=?`, taskStatusRunning, task["id"], taskStatusPending)
 	if err != nil {
 		return nil, err
 	}
-	task, err = s.getTask(ctx, int64Value(task["id"]))
-	if err != nil {
-		return nil, err
+	if affected, affErr := res.RowsAffected(); affErr == nil && affected == 0 {
+		return nil, nil
 	}
 	return map[string]any{
 		"id":           task["id"],
@@ -442,6 +489,7 @@ func (s *agentService) completeTask(ctx context.Context, record map[string]any, 
 	if status == taskStatusError {
 		_, _ = s.db.ExecContext(ctx, `UPDATE node_agents SET status=?, last_error=?, updated_at=CURRENT_TIMESTAMP WHERE id=?`, agentStatusError, defaultString(errorMessage, "Agent 任务执行失败"), record["id"])
 	}
+	s.notifyTaskWaiters(taskID)
 	return map[string]any{"ok": true}, nil
 }
 
@@ -449,19 +497,37 @@ func (s *agentService) waitForTask(ctx context.Context, taskID int64, timeoutSec
 	if timeoutSeconds < 1 {
 		timeoutSeconds = 20
 	}
-	deadline := time.Now().Add(time.Duration(timeoutSeconds) * time.Second)
-	for time.Now().Before(deadline) {
+	deadline := time.NewTimer(time.Duration(timeoutSeconds) * time.Second)
+	defer deadline.Stop()
+	fallbackTicker := time.NewTicker(time.Second)
+	defer fallbackTicker.Stop()
+
+	for {
+		waitCh, cleanup := s.registerTaskWaiter(taskID)
 		task, err := s.getTask(ctx, taskID)
 		if err != nil {
+			cleanup()
 			return nil, err
 		}
 		status := toString(task["status"])
 		if status == taskStatusDone || status == taskStatusError {
+			cleanup()
 			return task, nil
 		}
-		time.Sleep(250 * time.Millisecond)
+
+		select {
+		case <-ctx.Done():
+			cleanup()
+			return nil, ctx.Err()
+		case <-deadline.C:
+			cleanup()
+			return nil, errors.New("等待 Agent 响应超时，请稍后刷新节点状态后重试")
+		case <-waitCh:
+			cleanup()
+		case <-fallbackTicker.C:
+			cleanup()
+		}
 	}
-	return nil, errors.New("等待 Agent 响应超时，请稍后刷新节点状态后重试")
 }
 
 func (s *agentService) getTask(ctx context.Context, taskID int64) (map[string]any, error) {

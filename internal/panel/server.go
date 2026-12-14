@@ -1,6 +1,7 @@
 package panel
 
 import (
+	"compress/gzip"
 	"context"
 	"database/sql"
 	"encoding/json"
@@ -281,7 +282,7 @@ func (a *App) routes() http.Handler {
 	mux.HandleFunc("GET /api/users/", a.handleUserSubscriptionInfo)
 	mux.HandleFunc("/api/", a.handleAPI)
 	mux.HandleFunc("/", a.handleStatic)
-	return a.loggingMiddleware(mux)
+	return a.loggingMiddleware(a.gzipMiddleware(mux))
 }
 
 func (a *App) handleHealthz(writer http.ResponseWriter, request *http.Request) {
@@ -469,9 +470,27 @@ func (a *App) handleHysteriaAuth(writer http.ResponseWriter, request *http.Reque
 	_ = json.NewEncoder(writer).Encode(map[string]any{"ok": true, "id": clientID})
 }
 
+const (
+	defaultAgentPayloadMaxBytes  int64 = 1 << 20
+	completeAgentPayloadMaxBytes int64 = 4 << 20
+)
+
 func (a *App) readAgentPayload(writer http.ResponseWriter, request *http.Request) (map[string]any, string, bool) {
-	rawBody, err := io.ReadAll(request.Body)
+	return a.readAgentPayloadWithLimit(writer, request, defaultAgentPayloadMaxBytes)
+}
+
+func (a *App) readAgentPayloadWithLimit(writer http.ResponseWriter, request *http.Request, maxBytes int64) (map[string]any, string, bool) {
+	bodyReader := io.Reader(request.Body)
+	if maxBytes > 0 && writer != nil {
+		bodyReader = http.MaxBytesReader(writer, request.Body, maxBytes)
+	}
+	rawBody, err := io.ReadAll(bodyReader)
 	if err != nil {
+		var maxBytesErr *http.MaxBytesError
+		if errors.As(err, &maxBytesErr) {
+			writeError(writer, http.StatusRequestEntityTooLarge, "Agent 请求体过大")
+			return nil, "", false
+		}
 		writeError(writer, http.StatusBadRequest, "Agent 请求格式无效")
 		return nil, "", false
 	}
@@ -533,7 +552,9 @@ func (a *App) handleAgentHeartbeat(writer http.ResponseWriter, request *http.Req
 		} else if protectionErr != nil && a.logger != nil {
 			a.logger.Errorf("CPU protection settings could not be loaded")
 		}
+		var heartbeatNode *nodeRecord
 		if node, nodeErr := a.hysteria.getStoredNode(request.Context(), int64Value(record["node_id"])); nodeErr == nil && node != nil && !node.DeletedAt.Valid {
+			heartbeatNode = node
 			result["watchdog_interval_seconds"] = normalizeWatchdogIntervalSeconds(node.WatchdogIntervalSeconds)
 			if nodeHasHysteria2(*node) {
 				result["udp_buffer_mb"] = normalizeUDPBufferMB(node.UDPBufferMB)
@@ -552,7 +573,13 @@ func (a *App) handleAgentHeartbeat(writer http.ResponseWriter, request *http.Req
 		} else if nodeErr != nil && a.logger != nil {
 			a.logger.Errorf("node network settings could not be loaded for heartbeat")
 		}
-		if quotaErr := a.hysteria.enforceRealtimeTrafficQuota(request.Context(), int64Value(payload["node_id"]), mapValue(payload["user_traffic"])); quotaErr != nil && a.logger != nil {
+		var quotaErr error
+		if heartbeatNode != nil {
+			quotaErr = a.hysteria.enforceRealtimeTrafficQuotaForNode(request.Context(), *heartbeatNode, mapValue(payload["user_traffic"]))
+		} else {
+			quotaErr = a.hysteria.enforceRealtimeTrafficQuota(request.Context(), int64Value(record["node_id"]), mapValue(payload["user_traffic"]))
+		}
+		if quotaErr != nil && a.logger != nil {
 			a.logger.Errorf("agent heartbeat quota enforcement failed: %v", quotaErr)
 		}
 		agentAPIBaseURL := normalizePublicAPIBaseURL(resolvePublicBaseURL(request))
@@ -593,7 +620,7 @@ func (a *App) handleAgentCompleteTask(writer http.ResponseWriter, request *http.
 		writeError(writer, http.StatusNotFound, "接口不存在")
 		return
 	}
-	payload, rawBody, ok := a.readAgentPayload(writer, request)
+	payload, rawBody, ok := a.readAgentPayloadWithLimit(writer, request, completeAgentPayloadMaxBytes)
 	if !ok {
 		return
 	}
@@ -1079,8 +1106,8 @@ func (a *App) handleAuditLogs(writer http.ResponseWriter, request *http.Request)
 	where := ""
 	args := []any{}
 	if nodeID > 0 {
-		where = ` WHERE ((audit_logs.target_type = 'node' AND CAST(audit_logs.target_id AS UNSIGNED) = ?) OR JSON_UNQUOTE(JSON_EXTRACT(audit_logs.details_json, '$.node_id')) = ?)`
-		args = append(args, nodeID, strconv.FormatInt(nodeID, 10))
+		where = ` WHERE audit_logs.node_id = ?`
+		args = append(args, nodeID)
 	}
 	var total int
 	if err := a.db.QueryRowContext(request.Context(), "SELECT COUNT(*) FROM audit_logs"+where, args...).Scan(&total); err != nil {
@@ -1787,6 +1814,7 @@ func (a *App) handleStatic(writer http.ResponseWriter, request *http.Request) {
 	resolvedPath := filepath.Join(a.config.StaticDir, filepath.FromSlash(filePath))
 	info, err := os.Stat(resolvedPath)
 	if err == nil && !info.IsDir() {
+		setStaticCacheControl(writer, filePath)
 		http.ServeFile(writer, request, resolvedPath)
 		return
 	}
@@ -1809,6 +1837,7 @@ func (a *App) serveStaticFile(writer http.ResponseWriter, request *http.Request,
 	targetPath := filepath.Join(a.config.StaticDir, filepath.FromSlash(fileName))
 	info, err := os.Stat(targetPath)
 	if err == nil && !info.IsDir() {
+		setStaticCacheControl(writer, fileName)
 		http.ServeFile(writer, request, targetPath)
 		return true
 	}
@@ -1840,8 +1869,19 @@ func (a *App) serveEmbeddedStaticFile(writer http.ResponseWriter, request *http.
 		return false
 	}
 
+	setStaticCacheControl(writer, cleanName)
 	http.ServeContent(writer, request, cleanName, info.ModTime(), readSeeker)
 	return true
+}
+
+func setStaticCacheControl(writer http.ResponseWriter, fileName string) {
+	normalized := strings.TrimPrefix(path.Clean("/"+fileName), "/")
+	switch {
+	case strings.HasPrefix(normalized, "assets/"):
+		writer.Header().Set("Cache-Control", "public, max-age=31536000, immutable")
+	case normalized == "index.html":
+		writer.Header().Set("Cache-Control", "no-cache")
+	}
 }
 
 func (a *App) writeJSON(writer http.ResponseWriter, status int, payload apiEnvelope) {
@@ -2143,4 +2183,81 @@ type statusRecorder struct {
 func (r *statusRecorder) WriteHeader(status int) {
 	r.status = status
 	r.ResponseWriter.WriteHeader(status)
+}
+
+var gzipWriterPool = sync.Pool{
+	New: func() any {
+		w, _ := gzip.NewWriterLevel(io.Discard, gzip.BestSpeed)
+		return w
+	},
+}
+
+func (a *App) gzipMiddleware(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
+		if request.Method == http.MethodHead ||
+			!strings.Contains(request.Header.Get("Accept-Encoding"), "gzip") ||
+			strings.HasPrefix(request.URL.Path, "/api/agent/download/") {
+			next.ServeHTTP(writer, request)
+			return
+		}
+		gzWriter := &gzipResponseWriter{ResponseWriter: writer}
+		defer gzWriter.close()
+		next.ServeHTTP(gzWriter, request)
+	})
+}
+
+type gzipResponseWriter struct {
+	http.ResponseWriter
+	gz          *gzip.Writer
+	wroteHeader bool
+	bypass      bool
+}
+
+func (w *gzipResponseWriter) WriteHeader(status int) {
+	if w.wroteHeader {
+		return
+	}
+	w.wroteHeader = true
+	if status == http.StatusNoContent || status == http.StatusNotModified || w.Header().Get("Content-Encoding") != "" {
+		w.bypass = true
+		w.ResponseWriter.WriteHeader(status)
+		return
+	}
+	w.Header().Del("Content-Length")
+	w.Header().Set("Content-Encoding", "gzip")
+	w.Header().Add("Vary", "Accept-Encoding")
+	w.ResponseWriter.WriteHeader(status)
+}
+
+func (w *gzipResponseWriter) Write(p []byte) (int, error) {
+	if !w.wroteHeader {
+		w.WriteHeader(http.StatusOK)
+	}
+	if w.bypass {
+		return w.ResponseWriter.Write(p)
+	}
+	if w.gz == nil {
+		gz := gzipWriterPool.Get().(*gzip.Writer)
+		gz.Reset(w.ResponseWriter)
+		w.gz = gz
+	}
+	return w.gz.Write(p)
+}
+
+func (w *gzipResponseWriter) Flush() {
+	if w.gz != nil {
+		_ = w.gz.Flush()
+	}
+	if flusher, ok := w.ResponseWriter.(http.Flusher); ok {
+		flusher.Flush()
+	}
+}
+
+func (w *gzipResponseWriter) close() {
+	if w.gz != nil {
+		_ = w.gz.Close()
+		w.gz.Reset(io.Discard)
+		gzipWriterPool.Put(w.gz)
+		w.gz = nil
+	}
 }

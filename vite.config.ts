@@ -13,7 +13,17 @@ export default defineConfig(({ mode }) => {
     build: {
       outDir: '../public',
       emptyOutDir: false,
-      minify: false,
+      minify: true,
+      rollupOptions: {
+        output: {
+          manualChunks(id) {
+            if (!id.includes('node_modules')) return
+            if (id.includes('/echarts/') || id.includes('/zrender/')) return 'vendor-echarts'
+            if (id.includes('/vue/') || id.includes('/@vue/')) return 'vendor-vue'
+            if (id.includes('/crypto-js/')) return 'vendor-crypto'
+          },
+        },
+      },
     },
     server: {
       proxy: {

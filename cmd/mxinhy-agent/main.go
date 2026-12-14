@@ -27,7 +27,7 @@ import (
 	"time"
 )
 
-const agentVersion = "0.1.12"
+const agentVersion = "0.1.13"
 const logDir = "/var/log/mxinhy-agent"
 const agentLogPath = logDir + "/agent.log"
 const hysteriaLogPath = logDir + "/hysteria.log"
@@ -203,6 +203,20 @@ type agent struct {
 	xrayStatsMu       sync.Mutex
 	xrayStatsCache    map[string]interface{}
 	xrayStatsCachedAt time.Time
+
+	statusCacheMu      sync.Mutex
+	serviceStatusCache map[string]cachedServiceStatus
+	systemctlRunner    func(timeout time.Duration, name string, args ...string) (string, error)
+}
+
+const serviceStatusDetailTTL = 10 * time.Second
+
+type cachedServiceStatus struct {
+	activeState string
+	hasErr      bool
+	status      string
+	message     string
+	detailAt    time.Time
 }
 
 type heartbeatSummary struct {
@@ -891,29 +905,84 @@ func (a *agent) collectHeartbeatSummary() heartbeatSummary {
 	return summary
 }
 
-func (a *agent) currentServiceStatus() (string, string) {
-	statusOutput, err := runCommand("systemctl is-active " + shellQuote(a.cfg.ServiceName))
-	if err != nil {
-		detail, _ := runCommand("systemctl status " + shellQuote(a.cfg.ServiceName) + " --no-pager --lines=20")
-		return "degraded", trimOutput(detail)
+func (a *agent) runSystemctl(timeout time.Duration, args ...string) (string, error) {
+	if a != nil && a.systemctlRunner != nil {
+		return a.systemctlRunner(timeout, "systemctl", args...)
+	}
+	return runDirectCommandWithTimeout(timeout, "systemctl", args...)
+}
+
+func (a *agent) invalidateServiceStatusCache(units ...string) {
+	if a == nil {
+		return
+	}
+	a.statusCacheMu.Lock()
+	defer a.statusCacheMu.Unlock()
+	if a.serviceStatusCache == nil {
+		return
+	}
+	if len(units) == 0 {
+		clear(a.serviceStatusCache)
+		return
+	}
+	for _, unit := range units {
+		delete(a.serviceStatusCache, unit)
+	}
+}
+
+func (a *agent) querySystemdStatus(unit string, forceRefresh bool) (string, string) {
+	statusOutput, err := a.runSystemctl(5*time.Second, "is-active", unit)
+	hasErr := err != nil
+	activeState := strings.TrimSpace(statusOutput)
+
+	if !forceRefresh {
+		a.statusCacheMu.Lock()
+		cached, ok := a.serviceStatusCache[unit]
+		a.statusCacheMu.Unlock()
+		if ok && cached.hasErr == hasErr && cached.activeState == activeState && time.Since(cached.detailAt) < serviceStatusDetailTTL {
+			return cached.status, cached.message
+		}
 	}
 
-	status := strings.TrimSpace(statusOutput)
-	guardSuffix := ""
+	var status, detail string
+	if hasErr {
+		detail, _ = a.runSystemctl(5*time.Second, "status", unit, "--no-pager", "--lines=20")
+		status = "degraded"
+	} else {
+		detail, _ = a.runSystemctl(5*time.Second, "status", unit, "--no-pager", "--lines=10")
+		switch activeState {
+		case "active":
+			status = "running"
+		case "inactive", "failed":
+			status = "stopped"
+		default:
+			status = "degraded"
+		}
+	}
+	message := trimOutput(detail)
+
+	a.statusCacheMu.Lock()
+	if a.serviceStatusCache == nil {
+		a.serviceStatusCache = make(map[string]cachedServiceStatus)
+	}
+	a.serviceStatusCache[unit] = cachedServiceStatus{
+		activeState: activeState,
+		hasErr:      hasErr,
+		status:      status,
+		message:     message,
+		detailAt:    time.Now(),
+	}
+	a.statusCacheMu.Unlock()
+
+	return status, message
+}
+
+func (a *agent) currentServiceStatus() (string, string) {
+	status, message := a.querySystemdStatus(a.cfg.ServiceName, false)
 	if a.isHeartbeatGuardActive() {
-		guardSuffix = "\n[local-auth-guard] panel heartbeat unavailable; new connections are temporarily rejected"
+		message += "\n[local-auth-guard] panel heartbeat unavailable; new connections are temporarily rejected"
 	}
-	switch status {
-	case "active":
-		detail, _ := runCommand("systemctl status " + shellQuote(a.cfg.ServiceName) + " --no-pager --lines=10")
-		return "running", trimOutput(detail) + guardSuffix
-	case "inactive", "failed":
-		detail, _ := runCommand("systemctl status " + shellQuote(a.cfg.ServiceName) + " --no-pager --lines=10")
-		return "stopped", trimOutput(detail) + guardSuffix
-	default:
-		detail, _ := runCommand("systemctl status " + shellQuote(a.cfg.ServiceName) + " --no-pager --lines=10")
-		return "degraded", trimOutput(detail) + guardSuffix
-	}
+	return status, message
 }
 
 func (a *agent) serviceAction(action string, refreshSummary bool) commandResult {
@@ -961,6 +1030,8 @@ func (a *agent) serviceAction(action string, refreshSummary bool) commandResult 
 			outputs = append(outputs, trimmed)
 		}
 	}
+
+	a.invalidateServiceStatusCache(a.serviceUnits()...)
 
 	data := map[string]interface{}{}
 	if refreshSummary {
@@ -1898,10 +1969,14 @@ func runCommand(command string) (string, error) {
 }
 
 func runCommandWithTimeout(command string, timeout time.Duration) (string, error) {
+	return runDirectCommandWithTimeout(timeout, "bash", "-lc", command)
+}
+
+func runDirectCommandWithTimeout(timeout time.Duration, name string, args ...string) (string, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), timeout)
 	defer cancel()
 
-	cmd := exec.CommandContext(ctx, "bash", "-lc", command)
+	cmd := exec.CommandContext(ctx, name, args...)
 	var stdout bytes.Buffer
 	var stderr bytes.Buffer
 	cmd.Stdout = &stdout

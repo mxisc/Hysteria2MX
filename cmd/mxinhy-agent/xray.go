@@ -206,24 +206,7 @@ func (a *agent) applyXrayConfig(payload map[string]interface{}) commandResult {
 
 // currentXrayStatus mirrors currentServiceStatus for the Xray unit.
 func (a *agent) currentXrayStatus() (string, string) {
-	service := a.xrayServiceName()
-	statusOutput, err := runCommand("systemctl is-active " + shellQuote(service))
-	if err != nil {
-		detail, _ := runCommand("systemctl status " + shellQuote(service) + " --no-pager --lines=20")
-		return "degraded", trimOutput(detail)
-	}
-	status := strings.TrimSpace(statusOutput)
-	switch status {
-	case "active":
-		detail, _ := runCommand("systemctl status " + shellQuote(service) + " --no-pager --lines=10")
-		return "running", trimOutput(detail)
-	case "inactive", "failed":
-		detail, _ := runCommand("systemctl status " + shellQuote(service) + " --no-pager --lines=10")
-		return "stopped", trimOutput(detail)
-	default:
-		detail, _ := runCommand("systemctl status " + shellQuote(service) + " --no-pager --lines=10")
-		return "degraded", trimOutput(detail)
-	}
+	return a.querySystemdStatus(a.xrayServiceName(), false)
 }
 
 // xrayTrafficMap queries per-user traffic counters from the local Xray stats API.

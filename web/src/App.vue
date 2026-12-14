@@ -1,6 +1,5 @@
 <script setup lang="ts">
 import { formatLogText } from './logText'
-import NodeMonitor from './components/NodeMonitor.vue'
 import NodeLossCompensation from './components/NodeLossCompensation.vue'
 import NodePortHopSettings from './components/NodePortHopSettings.vue'
 import NodeRadioGroup from './components/NodeRadioGroup.vue'
@@ -8,12 +7,8 @@ import ToggleSwitch from './components/ToggleSwitch.vue'
 import NodeObfsSettings from './components/NodeObfsSettings.vue'
 import CPUProtectionDialog from './components/CPUProtectionDialog.vue'
 import VersionUpdateDialog from './components/VersionUpdateDialog.vue'
-import { LineChart } from 'echarts/charts'
-import { GridComponent, LegendComponent, TooltipComponent } from 'echarts/components'
-import { init, use } from 'echarts/core'
 import type { ECharts } from 'echarts/core'
-import { CanvasRenderer } from 'echarts/renderers'
-import { computed, nextTick, onBeforeUnmount, onMounted, ref } from 'vue'
+import { computed, defineAsyncComponent, nextTick, onBeforeUnmount, onMounted, ref } from 'vue'
 import { fetchCurrentSession, getStoredSession, login, logout } from './services/authService'
 import {
   createAdmin,
@@ -94,7 +89,27 @@ import type {
   UserTrafficStats,
 } from './types'
 
-use([LineChart, GridComponent, LegendComponent, TooltipComponent, CanvasRenderer])
+const NodeMonitor = defineAsyncComponent(() => import('./components/NodeMonitor.vue'))
+
+let echartsInitPromise: Promise<(typeof import('echarts/core'))['init']> | null = null
+async function loadEChartsInit() {
+  if (!echartsInitPromise) {
+    echartsInitPromise = Promise.all([
+      import('echarts/core'),
+      import('echarts/charts'),
+      import('echarts/components'),
+      import('echarts/renderers'),
+    ]).then(([core, charts, components, renderers]) => {
+      core.use([charts.LineChart, components.GridComponent, components.LegendComponent, components.TooltipComponent, renderers.CanvasRenderer])
+      return core.init
+    })
+  }
+  return echartsInitPromise
+}
+
+function isAbortError(error: unknown): boolean {
+  return error instanceof DOMException && error.name === 'AbortError'
+}
 
 const sections = [
   { id: 'overview', label: '总览' },
@@ -641,6 +656,12 @@ const auditLogRefreshMode = computed({
 })
 let auditLogAutoRefreshTimer: number | null = null
 let userFilterTimer: number | null = null
+let logsRequestController: AbortController | null = null
+let auditLogsRequestController: AbortController | null = null
+let userTrafficStatsController: AbortController | null = null
+let logsInFlight = false
+let auditLogsInFlight = false
+let userTrafficStatsInFlight = false
 
 let toastTimer: number | null = null
 let nodeStatusSyncTimer: number | null = null
@@ -991,6 +1012,10 @@ function stopAuditLogAutoRefreshTimer() {
     window.clearInterval(auditLogAutoRefreshTimer)
     auditLogAutoRefreshTimer = null
   }
+  logsRequestController?.abort()
+  logsRequestController = null
+  auditLogsRequestController?.abort()
+  auditLogsRequestController = null
 }
 
 function stopUserTrafficStatsTimer(resetSnapshot = true) {
@@ -998,6 +1023,8 @@ function stopUserTrafficStatsTimer(resetSnapshot = true) {
     window.clearInterval(userTrafficStatsTimer)
     userTrafficStatsTimer = null
   }
+  userTrafficStatsController?.abort()
+  userTrafficStatsController = null
   if (!resetSnapshot) return
   previousUserTrafficSnapshot = null
   userTrafficRates.value = {}
@@ -1010,17 +1037,25 @@ function startUserTrafficStatsAutoRefresh() {
   }
 
   userTrafficStatsTimer = window.setInterval(() => {
-    void loadUserTrafficStats()
+    if (document.hidden || userTrafficStatsInFlight) return
+    void loadUserTrafficStats(false)
   }, 2000)
 }
 
-async function loadUserTrafficStats() {
+async function loadUserTrafficStats(force = true) {
   if (!hasPermission('user.view') || !users.value.length) {
     userTrafficStats.value = []
     previousUserTrafficSnapshot = null
     userTrafficRates.value = {}
     return
   }
+  if (!force && userTrafficStatsInFlight) {
+    return
+  }
+  userTrafficStatsController?.abort()
+  const controller = new AbortController()
+  userTrafficStatsController = controller
+  userTrafficStatsInFlight = true
   try {
     const statsGroups = await Promise.all(
       [...new Set(users.value.map((user) => user.node_id))]
@@ -1028,13 +1063,21 @@ async function loadUserTrafficStats() {
         .map((nodeId) => fetchUserTrafficStats(
           nodeId,
           users.value.filter((user) => user.node_id === nodeId).map((user) => user.username),
+          controller.signal,
         )),
     )
+    if (userTrafficStatsController !== controller) return
     const stats = statsGroups.flat()
     userTrafficStats.value = stats
     updateUserTrafficRates(stats)
-  } catch {
+  } catch (error) {
+    if (isAbortError(error)) return
     // Keep the last visible rate on transient cache/API failures.
+  } finally {
+    if (userTrafficStatsController === controller) {
+      userTrafficStatsController = null
+      userTrafficStatsInFlight = false
+    }
   }
 }
 
@@ -1147,7 +1190,7 @@ async function syncTrafficUsageForTrafficView(showSuccessMessage = false) {
   }
 }
 
-function renderTrafficChart() {
+async function renderTrafficChart() {
   const container = trafficChartContainer.value
   if (!container) return
 
@@ -1157,9 +1200,12 @@ function renderTrafficChart() {
     return
   }
 
+  const initChart = await loadEChartsInit()
+  if (trafficChartContainer.value !== container) return
+
   if (!trafficChart || trafficChart.getDom() !== container) {
     trafficChart?.dispose()
-    trafficChart = init(container)
+    trafficChart = initChart(container)
   }
 
   const xAxisData = timestamps.map((value) => {
@@ -1409,11 +1455,12 @@ function startAuditLogAutoRefresh() {
   if (currentSection.value !== 'logsAudit' || !realtimeLogRefreshEnabled.value) return
 
   auditLogAutoRefreshTimer = window.setInterval(() => {
-    if (activeLogTab.value === 'logs' && hasPermission('logs.view')) {
-      void loadLogs()
+    if (document.hidden) return
+    if (activeLogTab.value === 'logs' && hasPermission('logs.view') && !logsInFlight) {
+      void loadLogs(false)
     }
-    if (activeLogTab.value === 'audit' && hasPermission('audit.view')) {
-      void loadAuditLogs()
+    if (activeLogTab.value === 'audit' && hasPermission('audit.view') && !auditLogsInFlight) {
+      void loadAuditLogs(auditLogPage.value, false)
     }
   }, 1000)
 }
@@ -1533,21 +1580,38 @@ async function refreshTrafficNodeRuntimeStatuses() {
   await refreshNodeRuntimeStatuses(nodeIds)
 }
 
-async function loadLogs() {
+async function loadLogs(force = true) {
   if (!selectedLogNodeId.value) {
     logsText.value = '请先配置节点后再查看远端日志。'
     logsLoaded.value = true
     return
   }
-
-  const source = selectedLogSource.value
-  const result = await fetchLogs(selectedLogNodeId.value, source)
-  if (source !== selectedLogSource.value) {
+  if (!force && logsInFlight) {
     return
   }
-  logsText.value = result.output || '暂无日志输出'
-  logsLoaded.value = true
-  scrollRealtimeLogPanels()
+
+  logsRequestController?.abort()
+  const controller = new AbortController()
+  logsRequestController = controller
+  logsInFlight = true
+  const source = selectedLogSource.value
+  try {
+    const result = await fetchLogs(selectedLogNodeId.value, source, controller.signal)
+    if (logsRequestController !== controller || source !== selectedLogSource.value) {
+      return
+    }
+    logsText.value = result.output || '暂无日志输出'
+    logsLoaded.value = true
+    scrollRealtimeLogPanels()
+  } catch (error) {
+    if (isAbortError(error)) return
+    throw error
+  } finally {
+    if (logsRequestController === controller) {
+      logsRequestController = null
+      logsInFlight = false
+    }
+  }
 }
 
 async function loadNodes(page = nodePage.value, syncSelectedNode = true) {
@@ -1586,17 +1650,33 @@ async function loadUsers(page = userPage.value) {
   await loadUserTrafficStats()
 }
 
-async function loadAuditLogs(page = auditLogPage.value) {
+async function loadAuditLogs(page = auditLogPage.value, force = true) {
+  if (!force && auditLogsInFlight) {
+    return
+  }
+  auditLogsRequestController?.abort()
+  const controller = new AbortController()
+  auditLogsRequestController = controller
+  auditLogsInFlight = true
   listLoadErrors.value.audit = false
-  const result = await fetchAuditLogs(null, page, auditLogPageSize.value).catch(error => {
+  try {
+    const result = await fetchAuditLogs(null, page, auditLogPageSize.value, controller.signal)
+    if (auditLogsRequestController !== controller) return
+    auditLogs.value = result.items
+    auditLogPagination.value = result.pagination
+    auditLogPage.value = result.pagination.page
+    auditLogsLoaded.value = true
+    scrollRealtimeLogPanels()
+  } catch (error) {
+    if (isAbortError(error)) return
     listLoadErrors.value.audit = true
     throw error
-  })
-  auditLogs.value = result.items
-  auditLogPagination.value = result.pagination
-  auditLogPage.value = result.pagination.page
-  auditLogsLoaded.value = true
-  scrollRealtimeLogPanels()
+  } finally {
+    if (auditLogsRequestController === controller) {
+      auditLogsRequestController = null
+      auditLogsInFlight = false
+    }
+  }
 }
 
 async function loadAdmins(page = adminPage.value) {
@@ -1754,8 +1834,23 @@ async function performUpgrade(): Promise<void> {
   }
 }
 
+function handleAppVisibilityChange() {
+  if (document.hidden || !session.value) return
+  if (currentSection.value === 'logsAudit' && realtimeLogRefreshEnabled.value) {
+    if (activeLogTab.value === 'logs' && hasPermission('logs.view') && !logsInFlight) {
+      void loadLogs(false)
+    }
+    if (activeLogTab.value === 'audit' && hasPermission('audit.view') && !auditLogsInFlight) {
+      void loadAuditLogs(auditLogPage.value, false)
+    }
+  } else if (currentSection.value === 'users' && hasPermission('user.view') && !userTrafficStatsInFlight) {
+    void loadUserTrafficStats(false)
+  }
+}
+
 onMounted(() => {
   window.addEventListener('resize', resizeTrafficChart)
+  document.addEventListener('visibilitychange', handleAppVisibilityChange)
   void bootstrap()
 })
 onBeforeUnmount(() => {
@@ -1765,6 +1860,7 @@ onBeforeUnmount(() => {
   stopAuditLogAutoRefreshTimer()
   stopUserTrafficStatsTimer()
   window.removeEventListener('resize', resizeTrafficChart)
+  document.removeEventListener('visibilitychange', handleAppVisibilityChange)
   trafficChart?.dispose()
   trafficChart = null
 })

@@ -279,7 +279,7 @@ export async function performServiceAction(action: ServiceAction, nodeId?: numbe
   })
 }
 
-export async function fetchLogs(nodeId?: number | null, source: NodeLogSource = 'service'): Promise<RemoteCommandResult> {
+export async function fetchLogs(nodeId?: number | null, source: NodeLogSource = 'service', signal?: AbortSignal): Promise<RemoteCommandResult> {
   if (await shouldUseMockPanel()) {
     return getMockLogs(nodeId, source)
   }
@@ -287,7 +287,7 @@ export async function fetchLogs(nodeId?: number | null, source: NodeLogSource = 
   if (nodeId) {
     params.set('node_id', String(nodeId))
   }
-  return request<RemoteCommandResult>(`/hysteria/logs?${params.toString()}`)
+  return request<RemoteCommandResult>(`/hysteria/logs?${params.toString()}`, { signal })
 }
 
 export async function fetchOnlineClients(nodeId?: number | null): Promise<HysteriaOnlineClient[]> {
@@ -332,7 +332,7 @@ export async function fetchStreamPage(nodeId?: number | null, page = 1, pageSize
   return request<PaginatedResult<HysteriaStreamItem>>(`/hysteria/streams?${params.toString()}`)
 }
 
-export async function fetchUserTrafficStats(nodeId?: number | null, usernames: string[] = []): Promise<UserTrafficStats[]> {
+export async function fetchUserTrafficStats(nodeId?: number | null, usernames: string[] = [], signal?: AbortSignal): Promise<UserTrafficStats[]> {
   if (await shouldUseMockPanel()) {
     const items = getMockUserTrafficStats(nodeId)
     if (!usernames.length) return items
@@ -346,7 +346,7 @@ export async function fetchUserTrafficStats(nodeId?: number | null, usernames: s
   if (usernames.length) {
     params.set('usernames', usernames.join(','))
   }
-  const result = await request<PaginatedResult<UserTrafficStats>>(`/hysteria/traffic-stats?${params.toString()}`)
+  const result = await request<PaginatedResult<UserTrafficStats>>(`/hysteria/traffic-stats?${params.toString()}`, { signal })
   return result.items
 }
 
@@ -371,7 +371,7 @@ export async function syncTrafficUsage(nodeId?: number | null): Promise<RemoteCo
   })
 }
 
-export async function fetchAuditLogs(nodeId?: number | null, page = 1, pageSize = 10): Promise<PaginatedResult<AuditLogItem>> {
+export async function fetchAuditLogs(nodeId?: number | null, page = 1, pageSize = 10, signal?: AbortSignal): Promise<PaginatedResult<AuditLogItem>> {
   if (await shouldUseMockPanel()) {
     const items = getMockAuditLogs(nodeId)
     return paginateMock(items, page, pageSize)
@@ -380,7 +380,7 @@ export async function fetchAuditLogs(nodeId?: number | null, page = 1, pageSize 
   if (nodeId) params.set('node_id', String(nodeId))
   params.set('page', String(page))
   params.set('page_size', String(pageSize))
-  return request<PaginatedResult<AuditLogItem>>(`/audit-logs?${params.toString()}`)
+  return request<PaginatedResult<AuditLogItem>>(`/audit-logs?${params.toString()}`, { signal })
 }
 
 export async function fetchAdmins(page = 1, pageSize = 10): Promise<PaginatedResult<AdminUser>> {

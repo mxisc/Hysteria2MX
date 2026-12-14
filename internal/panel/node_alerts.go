@@ -50,10 +50,15 @@ func (a *App) checkNodeAlerts(parent context.Context) {
 	if err := a.settings.applyToConfig(ctx, &cfg); err != nil {
 		return
 	}
-	rows, err := a.db.QueryContext(ctx, `SELECT n.id,n.name,
-	 (SELECT MAX(m.sampled_at_ms) FROM node_system_metrics m WHERE m.node_id=n.id),
+	rows, err := a.db.QueryContext(ctx, `SELECT n.id,n.name,m.last_sample,
 	 UNIX_TIMESTAMP(COALESCE(g.installed_at,g.created_at))*1000
-	 FROM server_nodes n JOIN node_agents g ON g.node_id=n.id
+	 FROM server_nodes n
+	 JOIN node_agents g ON g.node_id=n.id
+	 LEFT JOIN (
+		SELECT node_id, MAX(sampled_at_ms) AS last_sample
+		FROM node_system_metrics
+		GROUP BY node_id
+	 ) m ON m.node_id=n.id
 	 WHERE n.deleted_at IS NULL AND n.agent_enabled=1`)
 	if err != nil {
 		a.logger.Warnf("节点异常检查暂时无法完成")
@@ -74,12 +79,18 @@ func (a *App) checkNodeAlerts(parent context.Context) {
 	if err != nil || rowErr != nil {
 		return
 	}
+	statesByKey, stateErr := a.settings.getByPrefix(ctx, "node_sample_alert_state_")
+	if stateErr != nil {
+		statesByKey = map[string]string{}
+	}
 	for _, n := range nodes {
 		if parent.Err() != nil {
 			return
 		}
 		nodeCtx, nodeCancel := context.WithTimeout(parent, 40*time.Second)
-		a.checkNodeAlert(nodeCtx, cfg, n, sendSMTPMail)
+		key := "node_sample_alert_state_" + strconv.FormatInt(n.id, 10)
+		raw, exists := statesByKey[key]
+		a.checkNodeAlertWithState(nodeCtx, cfg, n, key, raw, exists, sendSMTPMail)
 		nodeCancel()
 	}
 }
@@ -90,6 +101,10 @@ func (a *App) checkNodeAlert(ctx context.Context, cfg Config, n alertNode, send 
 	if err != nil {
 		return
 	}
+	a.checkNodeAlertWithState(ctx, cfg, n, key, raw, exists, send)
+}
+
+func (a *App) checkNodeAlertWithState(ctx context.Context, cfg Config, n alertNode, key string, raw string, exists bool, send func(Config, string, string, string) error) {
 	var state nodeAlertState
 	if exists && json.Unmarshal([]byte(raw), &state) != nil {
 		return

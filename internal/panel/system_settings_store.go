@@ -59,6 +59,29 @@ func (s *systemSettingsStore) get(ctx context.Context, key string) (string, bool
 	return value, true, nil
 }
 
+func (s *systemSettingsStore) getByPrefix(ctx context.Context, prefix string) (map[string]string, error) {
+	result := map[string]string{}
+	if s == nil || s.db == nil {
+		return result, nil
+	}
+	rows, err := s.db.QueryContext(ctx, `SELECT setting_key, setting_value FROM system_settings WHERE setting_key LIKE ?`, prefix+"%")
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var key, value string
+		if err := rows.Scan(&key, &value); err != nil {
+			return nil, err
+		}
+		result[key] = value
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return result, nil
+}
+
 func (s *systemSettingsStore) set(ctx context.Context, key string, value string) error {
 	if s == nil || s.db == nil {
 		return nil

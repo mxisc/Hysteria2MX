@@ -108,11 +108,13 @@ CREATE TABLE IF NOT EXISTS audit_logs (
     action VARCHAR(128) NOT NULL,
     target_type VARCHAR(64) NOT NULL,
     target_id VARCHAR(64) NULL,
+    node_id BIGINT UNSIGNED NULL,
     ip_address VARCHAR(64) NULL,
     details_json JSON NULL,
     created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
     INDEX idx_audit_logs_created_at (created_at),
     INDEX idx_audit_logs_action (action),
+    INDEX idx_audit_logs_node_id_id (node_id, id),
     CONSTRAINT fk_audit_logs_admin FOREIGN KEY (admin_id) REFERENCES admin_users(id) ON DELETE SET NULL
 );
 
