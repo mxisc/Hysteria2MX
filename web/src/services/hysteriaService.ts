@@ -17,6 +17,10 @@ import type {
   NotificationSettings,
   NodeLogSource,
   PublicAppSettings,
+  RoutingRuleItem,
+  RoutingRuleSettings,
+  RoutingRulesPreview,
+  RoutingRulesResponse,
   SystemHealth,
   SystemSettings,
   SshKeyUploadResult,
@@ -667,3 +671,82 @@ export async function fetchNodeMonitor(nodeId: number, range: string, signal?: A
 }
 
 export function fetchNodeSecret(id:number,field:string):Promise<{value:string}>{return request(`/nodes/${id}/secret?field=${encodeURIComponent(field)}`)}
+
+export async function fetchRoutingRules(scope = 'all', username = ''): Promise<RoutingRulesResponse> {
+  const params = new URLSearchParams()
+  if (scope && scope !== 'all') params.set('scope', scope)
+  if (username) params.set('username', username)
+  const query = params.toString()
+  return request<RoutingRulesResponse>(`/routing-rules${query ? `?${query}` : ''}`)
+}
+
+export async function createRoutingRule(payload: {
+  scope: string
+  username?: string
+  tier: string
+  match_type: string
+  pattern: string
+  action: string
+  priority: number
+  enabled: boolean
+  note?: string
+}): Promise<{ item: RoutingRuleItem }> {
+  return request<{ item: RoutingRuleItem }>('/routing-rules', {
+    method: 'POST',
+    body: JSON.stringify(payload),
+  })
+}
+
+export async function batchCreateRoutingRules(payload: {
+  scope: string
+  username?: string
+  tier: string
+  match_type: string
+  patterns: string
+  action: string
+  priority: number
+  enabled: boolean
+  note?: string
+}): Promise<{ total: number; created: number; updated: number }> {
+  return request<{ total: number; created: number; updated: number }>('/routing-rules/batch', {
+    method: 'POST',
+    body: JSON.stringify(payload),
+  })
+}
+
+export async function updateRoutingRule(id: number, payload: {
+  scope: string
+  username?: string
+  tier: string
+  match_type: string
+  pattern: string
+  action: string
+  priority: number
+  enabled: boolean
+  note?: string
+}): Promise<{ item: RoutingRuleItem }> {
+  return request<{ item: RoutingRuleItem }>(`/routing-rules/${id}`, {
+    method: 'PUT',
+    body: JSON.stringify(payload),
+  })
+}
+
+export async function deleteRoutingRule(id: number): Promise<void> {
+  await request<{ ok: boolean }>(`/routing-rules/${id}`, {
+    method: 'DELETE',
+  })
+}
+
+export async function updateRoutingRuleSettings(payload: RoutingRuleSettings): Promise<{ settings: RoutingRuleSettings }> {
+  return request<{ settings: RoutingRuleSettings }>('/routing-rules/settings', {
+    method: 'PUT',
+    body: JSON.stringify(payload),
+  })
+}
+
+export async function fetchRoutingRulesPreview(username = '', mode = 'all'): Promise<RoutingRulesPreview> {
+  const params = new URLSearchParams()
+  if (username) params.set('username', username)
+  if (mode) params.set('mode', mode)
+  return request<RoutingRulesPreview>(`/routing-rules/preview?${params.toString()}`)
+}

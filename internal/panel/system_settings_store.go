@@ -35,6 +35,9 @@ const (
 	settingSMTPFromEmail           = "smtp_from_email"
 	settingSMTPFromName            = "smtp_from_name"
 	settingSMTPNotifyEmail         = "smtp_notify_email"
+	settingRoutingDefaultAction    = "routing_default_action"
+	settingRoutingBypassPrivate    = "routing_bypass_private"
+	settingRoutingUpdateIntervalHours = "routing_update_interval_hours"
 )
 
 type systemSettingsStore struct {
@@ -134,6 +137,9 @@ func (s *systemSettingsStore) ensureDefaults(ctx context.Context, cfg Config) er
 		settingSMTPFromEmail:           cfg.SMTPFromEmail,
 		settingSMTPFromName:            cfg.SMTPFromName,
 		settingSMTPNotifyEmail:         cfg.SMTPNotifyEmail,
+		settingRoutingDefaultAction:    "PROXY",
+		settingRoutingBypassPrivate:    "true",
+		settingRoutingUpdateIntervalHours: "24",
 	}
 	for key, value := range defaults {
 		if err := s.setIfMissing(ctx, key, value); err != nil {

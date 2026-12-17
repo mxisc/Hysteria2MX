@@ -90,6 +90,7 @@ import type {
 } from './types'
 
 const NodeMonitor = defineAsyncComponent(() => import('./components/NodeMonitor.vue'))
+const RoutingRulesPanel = defineAsyncComponent(() => import('./components/RoutingRulesPanel.vue'))
 
 let echartsInitPromise: Promise<(typeof import('echarts/core'))['init']> | null = null
 async function loadEChartsInit() {
@@ -117,6 +118,7 @@ const sections = [
   { id: 'nodes', label: '节点配置' },
   { id: 'monitor', label: '节点监控' },
   { id: 'users', label: '用户管理' },
+  { id: 'routingRules', label: '分流规则' },
   { id: 'logsAudit', label: '日志审计' },
   { id: 'appearance', label: '综合配置' },
   { id: 'notifications', label: '邮件通知' },
@@ -487,6 +489,8 @@ function canAccessSection(sectionId: SectionId): boolean {
       return hasPermission('node.view')
     case 'users':
       return hasPermission('user.view')
+    case 'routingRules':
+      return hasPermission('config.view')
     case 'logsAudit':
       return hasPermission('logs.view') || hasPermission('audit.view')
     case 'appearance':
@@ -774,6 +778,11 @@ const auditActionLabelMap: Record<string, string> = {
   'node.update': '更新节点',
   'notification_settings.test': '测试邮件通知',
   'notification_settings.update': '更新邮件通知配置',
+  'routing_rule.batch': '批量导入分流规则',
+  'routing_rule.create': '创建分流规则',
+  'routing_rule.delete': '删除分流规则',
+  'routing_rule.settings': '更新分流策略',
+  'routing_rule.update': '更新分流规则',
   'system.upgrade': '系统升级',
   'system_settings.update': '更新系统配置',
   'user.create': '创建用户',
@@ -2538,15 +2547,18 @@ function buildQrCodeUrl(value: string) {
   return `https://quickchart.io/qr?text=${encodeURIComponent(value)}&size=240`
 }
 
-async function copySubscriptionLink() {
-  const value = qrModalValue.value.trim()
-  if (!value) {
-    showToast('当前没有可复制的订阅链接', 'error')
+async function copyTextValue(value: string | undefined, label: string) {
+  const trimmed = (value ?? '').trim()
+  if (!trimmed) {
+    showToast(`当前没有可复制的${label}`, 'error')
     return
   }
+  await navigator.clipboard.writeText(trimmed)
+  showToast(`已复制${label}`, 'success')
+}
 
-  await navigator.clipboard.writeText(value)
-  showToast('已复制订阅链接', 'success')
+async function copySubscriptionLink() {
+  await copyTextValue(qrModalValue.value, '订阅链接')
 }
 
 async function openSubscriptionModal(user: HysteriaUser) {
@@ -3313,6 +3325,8 @@ async function handleSendTestNotification() {
           </article>
         </section>
       </section>
+
+      <RoutingRulesPanel v-else-if="currentSection === 'routingRules'" :can-manage="hasPermission('config.manage')" @notify="showToast" />
 
       <section v-else-if="currentSection === 'logsAudit'" class="content-page">
         <section class="content-stack log-page-stack">
@@ -4377,6 +4391,14 @@ async function handleSendTestNotification() {
         <div class="qr-modal-body">
           <img class="qr-image" :src="buildQrCodeUrl(qrModalValue)" alt="订阅二维码" />
           <textarea class="config-editor qr-link-box" :value="qrModalValue" readonly spellcheck="false"></textarea>
+          <div v-if="subscriptionInfo" class="hero-actions" style="flex-wrap: wrap; justify-content: flex-start; width: 100%;">
+            <button class="secondary compact-button" @click="copyTextValue(subscriptionInfo.clash_url, 'Clash 完整订阅')">Clash 完整订阅</button>
+            <button class="secondary compact-button" @click="copyTextValue(subscriptionInfo.clash_minimal_url, 'Clash 纯节点订阅')">Clash 纯节点</button>
+            <button class="secondary compact-button" @click="copyTextValue(subscriptionInfo.rule_providers?.proxy, '代理规则集')">规则集: 代理</button>
+            <button class="secondary compact-button" @click="copyTextValue(subscriptionInfo.rule_providers?.direct, '直连规则集')">规则集: 直连</button>
+            <button class="secondary compact-button" @click="copyTextValue(subscriptionInfo.rule_providers?.reject, '拦截规则集')">规则集: 拦截</button>
+            <button class="secondary compact-button" @click="copyTextValue(subscriptionInfo.rule_provider_snippet, '规则集配置片段')">复制规则集片段</button>
+          </div>
         </div>
       </section>
     </div>

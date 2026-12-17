@@ -429,12 +429,66 @@ export interface PublicAppSettings {
 
 export interface UserSubscriptionInfo {
   url: string
+  clash_url?: string
+  clash_minimal_url?: string
+  rule_providers?: Record<string, string>
+  rule_provider_snippet?: string
   username: string
   node_count: number
   nodes: Array<{
     id: number
     name: string
   }>
+}
+
+export type RoutingRuleScope = 'global' | 'user'
+export type RoutingRuleTier = 'force' | 'normal'
+export type RoutingRuleMatchType = 'DOMAIN' | 'DOMAIN-SUFFIX' | 'DOMAIN-KEYWORD' | 'IP-CIDR' | 'IP-CIDR6'
+export type RoutingRuleAction = 'PROXY' | 'DIRECT' | 'REJECT'
+
+export interface RoutingRuleItem {
+  id: number
+  scope: RoutingRuleScope
+  username: string
+  tier: RoutingRuleTier
+  match_type: RoutingRuleMatchType
+  pattern: string
+  action: RoutingRuleAction
+  priority: number
+  enabled: boolean
+  note: string
+  created_at: string
+  updated_at: string
+}
+
+export interface RoutingRuleSettings {
+  default_action: 'PROXY' | 'DIRECT'
+  bypass_private: boolean
+  update_interval_hours: number
+}
+
+export interface RoutingRuleConflict {
+  kind: string
+  message: string
+  match_type: string
+  pattern: string
+  winner_id?: number
+  loser_id?: number
+}
+
+export interface RoutingRulesResponse {
+  items: RoutingRuleItem[]
+  settings: RoutingRuleSettings
+  conflicts: RoutingRuleConflict[]
+  usernames: string[]
+}
+
+export interface RoutingRulesPreview {
+  username: string
+  mode: string
+  settings: RoutingRuleSettings
+  conflicts: RoutingRuleConflict[]
+  rules_yaml: string
 }
 
 export interface SystemHealthIssue {

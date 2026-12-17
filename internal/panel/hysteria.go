@@ -19,11 +19,12 @@ import (
 )
 
 type hysteriaService struct {
-	db      *sql.DB
-	cfg     *Config
-	sshKeys *sshKeyUploadService
-	remote  *remoteExecutor
-	agents  *agentService
+	db           *sql.DB
+	cfg          *Config
+	sshKeys      *sshKeyUploadService
+	remote       *remoteExecutor
+	agents       *agentService
+	routingRules *routingRulesService
 }
 
 type nodeRecord struct {
@@ -731,15 +732,48 @@ func (s *hysteriaService) getUserSubscriptionInfo(ctx context.Context, id int64,
 		})
 	}
 
+	baseSubURL := s.buildUserSubscriptionURL(identity, apiBaseURL)
+	providers := s.buildUserRuleProviderURLs(identity, apiBaseURL)
+	updateHours := 24
+	if s.routingRules != nil {
+		if cfg, cfgErr := s.routingRules.getSettings(ctx); cfgErr == nil && cfg.UpdateIntervalHours > 0 {
+			updateHours = cfg.UpdateIntervalHours
+		}
+	}
+
 	return map[string]any{
-		"url":        s.buildUserSubscriptionURL(identity, apiBaseURL),
-		"username":   decrypted.Username,
-		"node_count": len(entries),
-		"nodes":      nodes,
+		"url":                   baseSubURL,
+		"clash_url":             baseSubURL + "&format=clash",
+		"clash_minimal_url":     baseSubURL + "&format=clash&rules=off",
+		"rule_providers":        providers,
+		"rule_provider_snippet": buildClashRuleProviderSnippet(providers, updateHours),
+		"username":              decrypted.Username,
+		"node_count":            len(entries),
+		"nodes":                 nodes,
 	}, nil
 }
 
-func (s *hysteriaService) renderUserSubscription(ctx context.Context, publicID string, token string, format subscriptionFormat) (string, error) {
+func (s *hysteriaService) buildUserRuleProviderURLs(identity subscriptionIdentity, apiBaseURL string) map[string]string {
+	baseURL := normalizePublicSiteBaseURL(apiBaseURL)
+	if baseURL == "" && s.cfg != nil {
+		baseURL = normalizePublicSiteBaseURL(s.cfg.PublicAPIBaseURL)
+	}
+	if baseURL == "" {
+		baseURL = "http://127.0.0.1"
+	}
+	token := url.QueryEscape(s.buildSubscriptionIdentityToken(identity))
+	prefix := strings.TrimRight(baseURL, "/") + fmt.Sprintf("/subscription/%s/rules?token=%s", url.PathEscape(identity.PublicID), token)
+	return map[string]string{
+		"proxy":        prefix + "&action=proxy&tier=normal",
+		"direct":       prefix + "&action=direct&tier=normal",
+		"reject":       prefix + "&action=reject&tier=normal",
+		"force_proxy":  prefix + "&action=proxy&tier=force",
+		"force_direct": prefix + "&action=direct&tier=force",
+		"force_reject": prefix + "&action=reject&tier=force",
+	}
+}
+
+func (s *hysteriaService) resolveSubscriptionIdentity(ctx context.Context, publicID string, token string) (string, error) {
 	identity, err := s.getSubscriptionIdentityByPublicID(ctx, publicID)
 	if err != nil {
 		return "", err
@@ -748,7 +782,7 @@ func (s *hysteriaService) renderUserSubscription(ctx context.Context, publicID s
 		if s.buildSubscriptionIdentityToken(*identity) != strings.TrimSpace(token) {
 			return "", errors.New("订阅链接无效或已失效")
 		}
-		return s.renderSubscriptionForUsername(ctx, identity.Username, format)
+		return identity.Username, nil
 	}
 
 	legacyUser, err := s.getStoredUserByPublicID(ctx, publicID)
@@ -770,31 +804,79 @@ func (s *hysteriaService) renderUserSubscription(ctx context.Context, publicID s
 	if s.subscriptionIdentityWasRefreshed(legacyIdentity) || s.buildLegacyUserSubscriptionToken(decrypted) != strings.TrimSpace(token) {
 		return "", errors.New("订阅链接无效或已失效")
 	}
-	return s.renderSubscriptionForUsername(ctx, decrypted.Username, format)
+	return decrypted.Username, nil
+}
+
+func (s *hysteriaService) renderUserSubscription(ctx context.Context, publicID string, token string, format subscriptionFormat) (string, error) {
+	content, _, err := s.renderUserSubscriptionWithOptions(ctx, publicID, token, format, routingModeAll)
+	return content, err
+}
+
+func (s *hysteriaService) renderUserSubscriptionWithOptions(ctx context.Context, publicID string, token string, format subscriptionFormat, rulesMode string) (string, int, error) {
+	username, err := s.resolveSubscriptionIdentity(ctx, publicID, token)
+	if err != nil {
+		return "", 24, err
+	}
+	return s.renderSubscriptionForUsernameWithOptions(ctx, username, format, rulesMode)
+}
+
+func (s *hysteriaService) renderUserRuleProvider(ctx context.Context, publicID string, token string, action string, tier string, format string) (string, int, error) {
+	username, err := s.resolveSubscriptionIdentity(ctx, publicID, token)
+	if err != nil {
+		return "", 24, err
+	}
+	updateHours := 24
+	if s.routingRules == nil {
+		return renderRuleProviderPayload(nil, action, tier, format), updateHours, nil
+	}
+	effective, settings, _, err := s.routingRules.resolveForUser(ctx, username)
+	if err != nil {
+		return "", updateHours, err
+	}
+	if settings.UpdateIntervalHours > 0 {
+		updateHours = settings.UpdateIntervalHours
+	}
+	return renderRuleProviderPayload(effective, action, tier, format), updateHours, nil
 }
 
 func (s *hysteriaService) renderSubscriptionForUsername(ctx context.Context, username string, format subscriptionFormat) (string, error) {
+	content, _, err := s.renderSubscriptionForUsernameWithOptions(ctx, username, format, routingModeAll)
+	return content, err
+}
+
+func (s *hysteriaService) renderSubscriptionForUsernameWithOptions(ctx context.Context, username string, format subscriptionFormat, rulesMode string) (string, int, error) {
+	updateHours := 24
 	template, err := s.getSubscriptionTemplateUser(ctx, username)
 	if err != nil {
-		return "", err
+		return "", updateHours, err
 	}
 	if template == nil {
-		return "", errors.New("订阅链接无效或已失效")
+		return "", updateHours, errors.New("订阅链接无效或已失效")
 	}
 	if err := s.ensureSubscriptionUsersOnAvailableNodes(ctx, *template); err != nil {
-		return "", err
+		return "", updateHours, err
 	}
 	entries, err := s.resolveSubscriptionEntries(ctx, template.Username)
 	if err != nil {
-		return "", err
+		return "", updateHours, err
 	}
 	if len(entries) == 0 {
-		return "", errors.New("当前订阅暂无可用节点")
+		return "", updateHours, errors.New("当前订阅暂无可用节点")
 	}
 	if format == subscriptionFormatClash {
-		return renderClashSubscriptionEntries(entries), nil
+		ruleLines := []string{"  - MATCH,PROXY"}
+		if s.routingRules != nil {
+			effective, settings, _, ruleErr := s.routingRules.resolveForUser(ctx, template.Username)
+			if ruleErr == nil {
+				ruleLines = renderClashRuleLines(effective, settings, rulesMode)
+				if settings.UpdateIntervalHours > 0 {
+					updateHours = settings.UpdateIntervalHours
+				}
+			}
+		}
+		return renderClashSubscriptionEntriesWithRules(entries, ruleLines), updateHours, nil
 	}
-	return renderURISubscriptionEntries(entries), nil
+	return renderURISubscriptionEntries(entries), updateHours, nil
 }
 
 func renderURISubscriptionEntries(entries []subscriptionEntry) string {
@@ -813,6 +895,10 @@ func renderURISubscriptionEntries(entries []subscriptionEntry) string {
 }
 
 func renderClashSubscriptionEntries(entries []subscriptionEntry) string {
+	return renderClashSubscriptionEntriesWithRules(entries, []string{"  - MATCH,PROXY"})
+}
+
+func renderClashSubscriptionEntriesWithRules(entries []subscriptionEntry, ruleLines []string) string {
 	proxyNames := make([]string, 0, len(entries)*2)
 	var builder strings.Builder
 	builder.WriteString("proxies:\n")
@@ -839,7 +925,13 @@ func renderClashSubscriptionEntries(entries []subscriptionEntry) string {
 	}
 	builder.WriteString("rules:\n")
 	appendClashNodeDirectRules(&builder, entries)
-	builder.WriteString("  - MATCH,PROXY\n")
+	if len(ruleLines) == 0 {
+		builder.WriteString("  - MATCH,PROXY\n")
+	} else {
+		for _, line := range ruleLines {
+			builder.WriteString(line + "\n")
+		}
+	}
 	return builder.String()
 }
 

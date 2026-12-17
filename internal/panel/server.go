@@ -40,6 +40,7 @@ type App struct {
 	audit           *auditService
 	settings        *systemSettingsStore
 	hysteria        *hysteriaService
+	routingRules    *routingRulesService
 	jobs            *jobManager
 	remote          *remoteExecutor
 	sshKeys         *sshKeyUploadService
@@ -98,6 +99,10 @@ func NewServer(config Config, logger *PanelLogger) (*http.Server, error) {
 	normalizeMockPanelCounts(&config)
 	jobs := newJobManager(config)
 
+	routingRules := newRoutingRulesService(db, settings)
+	hysteria := newHysteriaService(db, &config, sshKeys, remote, agents)
+	hysteria.routingRules = routingRules
+
 	app := &App{
 		config:          &config,
 		logger:          logger,
@@ -108,7 +113,8 @@ func NewServer(config Config, logger *PanelLogger) (*http.Server, error) {
 		agents:          agents,
 		audit:           audit,
 		settings:        settings,
-		hysteria:        newHysteriaService(db, &config, sshKeys, remote, agents),
+		hysteria:        hysteria,
+		routingRules:    routingRules,
 		jobs:            jobs,
 		remote:          remote,
 		sshKeys:         sshKeys,
@@ -280,6 +286,13 @@ func (a *App) routes() http.Handler {
 	mux.HandleFunc("PUT /api/users/", a.handleUpdateUser)
 	mux.HandleFunc("DELETE /api/users/", a.handleDeleteUser)
 	mux.HandleFunc("GET /api/users/", a.handleUserSubscriptionInfo)
+	mux.HandleFunc("GET /api/routing-rules", a.handleRoutingRules)
+	mux.HandleFunc("POST /api/routing-rules", a.handleCreateRoutingRule)
+	mux.HandleFunc("POST /api/routing-rules/batch", a.handleBatchCreateRoutingRules)
+	mux.HandleFunc("PUT /api/routing-rules/settings", a.handleUpdateRoutingRuleSettings)
+	mux.HandleFunc("GET /api/routing-rules/preview", a.handlePreviewRoutingRules)
+	mux.HandleFunc("PUT /api/routing-rules/{id}", a.handleUpdateRoutingRule)
+	mux.HandleFunc("DELETE /api/routing-rules/{id}", a.handleDeleteRoutingRule)
 	mux.HandleFunc("/api/", a.handleAPI)
 	mux.HandleFunc("/", a.handleStatic)
 	return a.loggingMiddleware(a.gzipMiddleware(mux))
@@ -322,19 +335,66 @@ func (a *App) handleMockMode(writer http.ResponseWriter, request *http.Request) 
 }
 
 func (a *App) handleSubscription(writer http.ResponseWriter, request *http.Request) {
-	publicID := parseTrailingValue(request.URL.Path, "/subscription/")
-	if publicID == "" {
+	tail := parseTrailingValue(request.URL.Path, "/subscription/")
+	if tail == "" {
+		http.NotFound(writer, request)
+		return
+	}
+	token := strings.TrimSpace(request.URL.Query().Get("token"))
+	if strings.HasSuffix(tail, "/rules") {
+		publicID := strings.TrimSuffix(tail, "/rules")
+		publicID = strings.Trim(publicID, "/")
+		if publicID == "" || strings.Contains(publicID, "/") {
+			http.NotFound(writer, request)
+			return
+		}
+		format := strings.TrimSpace(request.URL.Query().Get("format"))
+		content, updateHours, err := a.hysteria.renderUserRuleProvider(
+			request.Context(),
+			publicID,
+			token,
+			request.URL.Query().Get("action"),
+			request.URL.Query().Get("tier"),
+			format,
+		)
+		if err != nil {
+			writeError(writer, http.StatusForbidden, "订阅链接无效或当前没有可用节点")
+			return
+		}
+		if strings.EqualFold(format, "text") {
+			writer.Header().Set("Content-Type", "text/plain; charset=utf-8")
+		} else {
+			writer.Header().Set("Content-Type", "text/yaml; charset=utf-8")
+		}
+		if updateHours > 0 {
+			writer.Header().Set("profile-update-interval", strconv.Itoa(updateHours))
+		}
+		writer.Header().Set("Cache-Control", "no-store, private")
+		_, _ = writer.Write([]byte(content))
+		return
+	}
+
+	if strings.Contains(tail, "/") {
 		http.NotFound(writer, request)
 		return
 	}
 	format := detectSubscriptionFormat(request)
-	content, err := a.hysteria.renderUserSubscription(request.Context(), publicID, strings.TrimSpace(request.URL.Query().Get("token")), format)
+	content, updateHours, err := a.hysteria.renderUserSubscriptionWithOptions(
+		request.Context(),
+		tail,
+		token,
+		format,
+		request.URL.Query().Get("rules"),
+	)
 	if err != nil {
 		writeError(writer, http.StatusForbidden, "订阅链接无效或当前没有可用节点")
 		return
 	}
 	if format == subscriptionFormatClash {
 		writer.Header().Set("Content-Type", "text/yaml; charset=utf-8")
+		if updateHours > 0 {
+			writer.Header().Set("profile-update-interval", strconv.Itoa(updateHours))
+		}
 	} else {
 		writer.Header().Set("Content-Type", "text/plain; charset=utf-8")
 	}
@@ -1682,6 +1742,200 @@ func (a *App) handleUserSubscriptionInfo(writer http.ResponseWriter, request *ht
 		return
 	}
 	a.writeJSON(writer, http.StatusOK, apiEnvelope{Success: true, Data: result})
+}
+
+func decodeJSONMap(writer http.ResponseWriter, request *http.Request) (map[string]any, bool) {
+	payload := map[string]any{}
+	if err := json.NewDecoder(request.Body).Decode(&payload); err != nil {
+		writeError(writer, http.StatusBadRequest, "请求格式无效")
+		return nil, false
+	}
+	return payload, true
+}
+
+func (a *App) handleRoutingRules(writer http.ResponseWriter, request *http.Request) {
+	user, ok := requireUser(request.Context(), a.auth, writer, request)
+	if !ok || !requirePermission(user, "config.view", writer) {
+		return
+	}
+	if a.routingRules == nil {
+		writeError(writer, http.StatusServiceUnavailable, "分流规则服务不可用")
+		return
+	}
+	result, err := a.routingRules.presentRulesPayload(
+		request.Context(),
+		strings.TrimSpace(request.URL.Query().Get("scope")),
+		strings.TrimSpace(request.URL.Query().Get("username")),
+	)
+	if err != nil {
+		writeError(writer, http.StatusInternalServerError, httpSafeError(err, "分流规则读取失败"))
+		return
+	}
+	a.writeJSON(writer, http.StatusOK, apiEnvelope{Success: true, Data: result})
+}
+
+func (a *App) handleCreateRoutingRule(writer http.ResponseWriter, request *http.Request) {
+	user, ok := requireUser(request.Context(), a.auth, writer, request)
+	if !ok || !requirePermission(user, "config.manage", writer) {
+		return
+	}
+	if a.routingRules == nil {
+		writeError(writer, http.StatusServiceUnavailable, "分流规则服务不可用")
+		return
+	}
+	payload, ok := decodeJSONMap(writer, request)
+	if !ok {
+		return
+	}
+	item, err := a.routingRules.createRule(request.Context(), payload)
+	if err != nil {
+		writeError(writer, http.StatusBadRequest, httpSafeError(err, "分流规则创建失败"))
+		return
+	}
+	a.logAudit(request.Context(), user, request, "routing_rule.create", "routing_rule", toString(item["id"]), map[string]any{
+		"scope":      item["scope"],
+		"username":   item["username"],
+		"tier":       item["tier"],
+		"match_type": item["match_type"],
+		"pattern":    item["pattern"],
+		"action":     item["action"],
+	})
+	a.writeJSON(writer, http.StatusOK, apiEnvelope{Success: true, Data: map[string]any{"item": item}})
+}
+
+func (a *App) handleBatchCreateRoutingRules(writer http.ResponseWriter, request *http.Request) {
+	user, ok := requireUser(request.Context(), a.auth, writer, request)
+	if !ok || !requirePermission(user, "config.manage", writer) {
+		return
+	}
+	if a.routingRules == nil {
+		writeError(writer, http.StatusServiceUnavailable, "分流规则服务不可用")
+		return
+	}
+	payload, ok := decodeJSONMap(writer, request)
+	if !ok {
+		return
+	}
+	result, err := a.routingRules.batchCreateRules(request.Context(), payload)
+	if err != nil {
+		writeError(writer, http.StatusBadRequest, httpSafeError(err, "批量导入分流规则失败"))
+		return
+	}
+	a.logAudit(request.Context(), user, request, "routing_rule.batch", "routing_rule", "", map[string]any{
+		"scope":      toString(payload["scope"]),
+		"username":   toString(payload["username"]),
+		"tier":       toString(payload["tier"]),
+		"match_type": toString(payload["match_type"]),
+		"action":     toString(payload["action"]),
+		"total":      result["total"],
+		"created":    result["created"],
+		"updated":    result["updated"],
+	})
+	a.writeJSON(writer, http.StatusOK, apiEnvelope{Success: true, Data: result})
+}
+
+func (a *App) handleUpdateRoutingRuleSettings(writer http.ResponseWriter, request *http.Request) {
+	user, ok := requireUser(request.Context(), a.auth, writer, request)
+	if !ok || !requirePermission(user, "config.manage", writer) {
+		return
+	}
+	if a.routingRules == nil {
+		writeError(writer, http.StatusServiceUnavailable, "分流规则服务不可用")
+		return
+	}
+	payload, ok := decodeJSONMap(writer, request)
+	if !ok {
+		return
+	}
+	settings, err := a.routingRules.saveSettings(request.Context(), payload)
+	if err != nil {
+		writeError(writer, http.StatusBadRequest, httpSafeError(err, "分流策略保存失败"))
+		return
+	}
+	a.logAudit(request.Context(), user, request, "routing_rule.settings", "system", "routing", map[string]any{
+		"default_action":        settings.DefaultAction,
+		"bypass_private":        settings.BypassPrivate,
+		"update_interval_hours": settings.UpdateIntervalHours,
+	})
+	a.writeJSON(writer, http.StatusOK, apiEnvelope{Success: true, Data: map[string]any{"settings": settings}})
+}
+
+func (a *App) handlePreviewRoutingRules(writer http.ResponseWriter, request *http.Request) {
+	user, ok := requireUser(request.Context(), a.auth, writer, request)
+	if !ok || !requirePermission(user, "config.view", writer) {
+		return
+	}
+	if a.routingRules == nil {
+		writeError(writer, http.StatusServiceUnavailable, "分流规则服务不可用")
+		return
+	}
+	result, err := a.routingRules.preview(
+		request.Context(),
+		strings.TrimSpace(request.URL.Query().Get("username")),
+		strings.TrimSpace(request.URL.Query().Get("mode")),
+	)
+	if err != nil {
+		writeError(writer, http.StatusInternalServerError, httpSafeError(err, "分流规则预览失败"))
+		return
+	}
+	a.writeJSON(writer, http.StatusOK, apiEnvelope{Success: true, Data: result})
+}
+
+func (a *App) handleUpdateRoutingRule(writer http.ResponseWriter, request *http.Request) {
+	user, ok := requireUser(request.Context(), a.auth, writer, request)
+	if !ok || !requirePermission(user, "config.manage", writer) {
+		return
+	}
+	if a.routingRules == nil {
+		writeError(writer, http.StatusServiceUnavailable, "分流规则服务不可用")
+		return
+	}
+	id, err := strconv.ParseInt(request.PathValue("id"), 10, 64)
+	if err != nil || id < 1 {
+		writeError(writer, http.StatusNotFound, "规则不存在")
+		return
+	}
+	payload, ok := decodeJSONMap(writer, request)
+	if !ok {
+		return
+	}
+	item, err := a.routingRules.updateRule(request.Context(), id, payload)
+	if err != nil {
+		writeError(writer, http.StatusBadRequest, httpSafeError(err, "分流规则更新失败"))
+		return
+	}
+	a.logAudit(request.Context(), user, request, "routing_rule.update", "routing_rule", strconv.FormatInt(id, 10), map[string]any{
+		"scope":      item["scope"],
+		"username":   item["username"],
+		"tier":       item["tier"],
+		"match_type": item["match_type"],
+		"pattern":    item["pattern"],
+		"action":     item["action"],
+		"enabled":    item["enabled"],
+	})
+	a.writeJSON(writer, http.StatusOK, apiEnvelope{Success: true, Data: map[string]any{"item": item}})
+}
+
+func (a *App) handleDeleteRoutingRule(writer http.ResponseWriter, request *http.Request) {
+	user, ok := requireUser(request.Context(), a.auth, writer, request)
+	if !ok || !requirePermission(user, "config.manage", writer) {
+		return
+	}
+	if a.routingRules == nil {
+		writeError(writer, http.StatusServiceUnavailable, "分流规则服务不可用")
+		return
+	}
+	id, err := strconv.ParseInt(request.PathValue("id"), 10, 64)
+	if err != nil || id < 1 {
+		writeError(writer, http.StatusNotFound, "规则不存在")
+		return
+	}
+	if err := a.routingRules.deleteRule(request.Context(), id); err != nil {
+		writeError(writer, http.StatusBadRequest, httpSafeError(err, "分流规则删除失败"))
+		return
+	}
+	a.logAudit(request.Context(), user, request, "routing_rule.delete", "routing_rule", strconv.FormatInt(id, 10), map[string]any{})
+	a.writeJSON(writer, http.StatusOK, apiEnvelope{Success: true, Data: map[string]any{"ok": true}})
 }
 
 func (a *App) handleRefreshUserSubscription(writer http.ResponseWriter, request *http.Request) {
